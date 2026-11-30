@@ -3,11 +3,11 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Wikipedia Graph Explorer</title>
+  <title>Explorador de Citações</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=4">
+  <link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
   <canvas id="graphCanvas"></canvas>
@@ -21,7 +21,7 @@
           <svg class="ico searchIco" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
           </svg>
-          <input id="searchInput" type="text" placeholder="Buscar artigo..." autocomplete="off">
+          <input id="searchInput" type="text" placeholder="Buscar artigo ou DOI..." autocomplete="off">
           <kbd>/</kbd>
           <div id="searchResults" class="dropdownMenu hidden"></div>
         </div>
@@ -59,7 +59,11 @@
           <input id="sliderGrav" type="range" min="0" max="0.85" value="0" step="0.05">
         </div>
         <div class="controlRow">
-          <label><span>Limite de nós</span><b id="valTopN">200.000</b></label>
+          <label><span>Rotação</span><b id="valRot">0°</b></label>
+          <input id="sliderRot" type="range" min="-180" max="180" value="0" step="1">
+        </div>
+        <div class="controlRow">
+          <label><span>Limite de artigos</span><b id="valTopN">200.000</b></label>
           <input id="sliderTopN" type="range" min="0" max="1000" value="650" step="1">
         </div>
         <div class="controlRow">
@@ -71,11 +75,11 @@
           <input id="sliderSize" type="range" min="0.4" max="2.5" value="1.0" step="0.1">
         </div>
         <div class="controlRow">
-          <label><span>Opacidade das arestas</span><b id="valEdge">0.060</b></label>
+          <label><span>Opacidade das citações</span><b id="valEdge">0.060</b></label>
           <input id="sliderEdge" type="range" min="0.01" max="0.25" value="0.060" step="0.005">
         </div>
         <div class="panelSection checks">
-          <label class="checkLine"><input id="chkEdges" type="checkbox" checked><span>Arestas</span></label>
+          <label class="checkLine"><input id="chkEdges" type="checkbox" checked><span>Citações</span></label>
           <label class="checkLine"><input id="chkLabels" type="checkbox" checked><span>Rótulos</span></label>
         </div>
       </section>
@@ -125,15 +129,15 @@
             <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
           </button>
         </div>
-        <input id="netSearch" class="textField" type="text" placeholder="Adicionar artigo..." autocomplete="off">
+        <input id="netSearch" class="textField" type="text" placeholder="Adicionar artigo ou DOI..." autocomplete="off">
         <div id="netSearchResults" class="inlineResults hidden"></div>
         <div class="panelSection">
           <div class="controlRow">
             <label><span>Direção</span></label>
             <select id="netDir" class="textField">
-              <option value="both">Ambos</option>
-              <option value="out">Saída</option>
-              <option value="in">Entrada</option>
+              <option value="both">Ambas</option>
+              <option value="out">Referências (cita)</option>
+              <option value="in">Citado por</option>
             </select>
           </div>
           <div class="controlRow">
@@ -141,14 +145,14 @@
             <input id="sliderNetCap" type="range" min="100" max="10000" value="3000" step="100">
           </div>
           <div class="controlRow">
-            <label><span>Arestas</span><b id="valNetEdge">0.16</b></label>
+            <label><span>Citações</span><b id="valNetEdge">0.16</b></label>
             <input id="sliderNetEdge" type="range" min="0.02" max="0.60" value="0.16" step="0.02">
           </div>
           <div class="controlRow">
             <label><span>Espaçamento</span><b id="valNetSpread">1.0x</b></label>
             <input id="sliderNetSpread" type="range" min="0.5" max="2.5" value="1.0" step="0.1">
           </div>
-          <label class="checkLine"><input id="chkNetCross" type="checkbox"><span>Arestas cruzadas</span></label>
+          <label class="checkLine"><input id="chkNetCross" type="checkbox"><span>Citações cruzadas</span></label>
         </div>
         <div id="netSummary" class="monoMeta"></div>
         <div id="netSourcesList"></div>
@@ -167,15 +171,15 @@
           </button>
         </div>
         <label class="fieldLabel" for="pathFrom">Origem</label>
-        <input id="pathFrom" class="textField" type="text" placeholder="Artigo de origem..." autocomplete="off">
+        <input id="pathFrom" class="textField" type="text" placeholder="Artigo ou DOI de origem..." autocomplete="off">
         <div id="pathFromResults" class="inlineResults hidden"></div>
         <label class="fieldLabel" for="pathTo">Destino</label>
-        <input id="pathTo" class="textField" type="text" placeholder="Artigo de destino..." autocomplete="off">
+        <input id="pathTo" class="textField" type="text" placeholder="Artigo ou DOI de destino..." autocomplete="off">
         <div id="pathToResults" class="inlineResults hidden"></div>
         <div class="controlRow">
           <label for="pathDir"><span>Sentido</span></label>
           <select id="pathDir" class="textField">
-            <option value="dir">Direcionado</option>
+            <option value="dir">Direcionado (cita →)</option>
             <option value="und">Não direcionado</option>
           </select>
         </div>
@@ -203,10 +207,14 @@
           <span id="infoComm" class="infoCommName"></span>
           <span class="metaSep">·</span>
           <span id="infoDeg" class="monoMeta"></span>
-          <a id="wikiLink" href="#" target="_blank" rel="noopener">
-            <span>Wikipédia</span>
+          <a id="articleLink" href="#" target="_blank" rel="noopener">
+            <span>OpenAlex</span>
             <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h10v10"/><path d="M7 17 17 7"/></svg>
           </a>
+        </div>
+        <div id="infoDoiRow" class="infoDoiRow hidden">
+          <span class="doiLabel">DOI</span>
+          <a id="doiLink" href="#" target="_blank" rel="noopener"></a>
         </div>
 
         <div class="rowButtons">
@@ -231,9 +239,9 @@
           <div class="controlRow">
             <label><span>Direção</span></label>
             <select id="hoodDir" class="textField">
-              <option value="both">Ambos</option>
-              <option value="out">Saída</option>
-              <option value="in">Entrada</option>
+              <option value="both">Ambas</option>
+              <option value="out">Referências (cita)</option>
+              <option value="in">Citado por</option>
             </select>
           </div>
           <div class="controlRow">
@@ -255,12 +263,12 @@
 
     <!-- Ilha Inferior Esquerda: Telemetria -->
     <div id="bottomLeftHud" class="hudBar statusPill">
-      <span class="monoMeta"><b id="nodeCount">0</b> nós · <b id="edgeCount">0</b> arestas · <b id="commCount">0</b> grupos</span>
+      <span class="monoMeta"><b id="nodeCount">0</b> artigos · <b id="edgeCount">0</b> citações · <b id="commCount">0</b> grupos</span>
       <span class="hudDivider"></span>
       <span id="status">Carregando...</span>
     </div>
 
-    <!-- Ilha Inferior Direita: Zoom e Enquadramento -->
+    <!-- Ilha Inferior Direita: Zoom, Rotação e Enquadramento -->
     <div id="bottomRightHud" class="hudBar">
       <button id="btnZoomOut" class="hudBtn iconOnly" type="button" title="Afastar" aria-label="Afastar">
         <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg>
@@ -268,6 +276,14 @@
       <span id="zoomReadout" class="monoMeta">1.0x</span>
       <button id="btnZoomIn" class="hudBtn iconOnly" type="button" title="Aproximar" aria-label="Aproximar">
         <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+      </button>
+      <span class="hudDivider"></span>
+      <button id="btnRotLeft" class="hudBtn iconOnly" type="button" title="Girar à esquerda (Q)" aria-label="Girar à esquerda">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+      </button>
+      <button id="rotReadout" class="hudBtn monoMeta" type="button" title="Resetar rotação (0°) · Botão direito ou Alt+arraste para girar">0°</button>
+      <button id="btnRotRight" class="hudBtn iconOnly" type="button" title="Girar à direita (E)" aria-label="Girar à direita">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>
       </button>
       <span class="hudDivider"></span>
       <button id="btnReset" class="hudBtn iconOnly" type="button" title="Ajustar vista" aria-label="Ajustar vista">
@@ -278,7 +294,7 @@
     <div id="tooltip" class="hidden"></div>
   </div>
 
-  <script src="graph.js?v=5"></script>
-  <script src="app.js?v=5"></script>
+  <script src="graph.js?v=6"></script>
+  <script src="app.js?v=7"></script>
 </body>
 </html>

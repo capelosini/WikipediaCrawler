@@ -1,4 +1,4 @@
-// Wikipedia Graph Explorer - WebGL2
+// Explorador de Citações (Artigos Científicos) - WebGL2
 document.addEventListener('DOMContentLoaded', async () => {
   const $ = id => document.getElementById(id);
   const canvas = $('graphCanvas'), lab = $('labelCanvas'), ctx = lab.getContext('2d');
@@ -7,6 +7,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: false });
   const esc = s => s.replace(/[&<>]/g, c => '&#' + c.charCodeAt(0) + ';');
+  const shortLabel = (t, max) => {
+    if (!t || t.length <= max) return t;
+    const cut = t.slice(0, max - 1);
+    const sp = cut.lastIndexOf(' ');
+    return (sp > max * 0.6 ? cut.slice(0, sp) : cut) + '…';
+  };
 
   let dirty = true, labelsDirty = true;
   const resize = () => {
@@ -18,8 +24,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   resize();
 
   // --- Shaders ---
-  const VIEW = `uniform vec2 u_res; uniform float u_scale; uniform vec2 u_trans;
-  vec4 project(vec2 p) { vec2 c = (p * u_scale + u_trans) / u_res * 2.0 - 1.0; return vec4(c.x, -c.y, 0.0, 1.0); }`;
+  const VIEW = `uniform vec2 u_res; uniform float u_scale; uniform vec2 u_trans; uniform vec2 u_rot;
+  vec4 project(vec2 p) {
+    vec2 r = vec2(p.x * u_rot.x - p.y * u_rot.y, p.x * u_rot.y + p.y * u_rot.x);
+    vec2 c = (r * u_scale + u_trans) / u_res * 2.0 - 1.0;
+    return vec4(c.x, -c.y, 0.0, 1.0);
+  }`;
   const LAYOUT = `uniform sampler2D u_centTex; uniform float u_spread, u_gravScale;
   vec2 transformPos(vec2 p0, float cid) {
     int ic = int(cid + 0.5);
@@ -46,12 +56,13 @@ document.addEventListener('DOMContentLoaded', async () => {
       vec2 p[3] = vec2[](vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
       gl_Position = vec4(p[gl_VertexID], 0.0, 1.0);
     }`, `
-    uniform vec2 u_res, u_trans;
+    uniform vec2 u_res, u_trans, u_rot;
     uniform float u_scale, u_dpr;
     out vec4 o;
     void main() {
       vec2 px = vec2(gl_FragCoord.x, u_res.y - gl_FragCoord.y);
-      vec2 w = (px - u_trans) / u_scale;
+      vec2 d = (px - u_trans) / u_scale;
+      vec2 w = vec2(d.x * u_rot.x + d.y * u_rot.y, -d.x * u_rot.y + d.y * u_rot.x);
       float lvl = log2(max(1e-6, (28.0 * u_dpr) / u_scale));
       float fl = floor(lvl);
       float f = lvl - fl;
@@ -171,15 +182,53 @@ document.addEventListener('DOMContentLoaded', async () => {
   let hl = null, hlRanges = null, hoodDepth = 1, hoodDir = 'both', maxShown = 2000;
 
   // --- Câmera ---
-  const cam = { zoom: 1, panX: 0, panY: 0 };
+  const cam = { zoom: 1, panX: 0, panY: 0, angle: 0 };
   let target = null;
   const base = () => Math.min(canvas.width, canvas.height) * 0.49;
   const scale = () => base() * cam.zoom;
   const transX = () => canvas.width / 2 + cam.panX;
   const transY = () => canvas.height / 2 + cam.panY;
-  const flyTo = (wx, wy, zoom = Math.max(cam.zoom, 6)) => {
-    const s = base() * zoom;
-    target = { zoom, panX: -wx * s, panY: -wy * s };
+  const normAngle = a => {
+    while (a > Math.PI) a -= Math.PI * 2;
+    while (a <= -Math.PI) a += Math.PI * 2;
+    return a;
+  };
+  const screenToWorld = (sx, sy) => {
+    const c = Math.cos(cam.angle), sn = Math.sin(cam.angle), s = scale();
+    const dx = (sx - transX()) / s, dy = (sy - transY()) / s;
+    return [dx * c + dy * sn, -dx * sn + dy * c];
+  };
+  const centerWorldOf = st => {
+    const c = Math.cos(st.angle), sn = Math.sin(st.angle), s = base() * st.zoom;
+    const dx = -st.panX / s, dy = -st.panY / s;
+    return [dx * c + dy * sn, -dx * sn + dy * c];
+  };
+  const syncRotUI = () => {
+    const degVal = Math.round(normAngle(cam.angle) * 180 / Math.PI);
+    $('valRot').textContent = degVal + '°';
+    $('rotReadout').textContent = degVal + '°';
+    $('sliderRot').value = degVal;
+  };
+  const rotateTo = (newAngle, px = canvas.width / 2, py = canvas.height / 2) => {
+    const [wx, wy] = screenToWorld(px, py);
+    cam.angle = normAngle(newAngle);
+    const c = Math.cos(cam.angle), sn = Math.sin(cam.angle), s = scale();
+    cam.panX = px - (wx * c - wy * sn) * s - canvas.width / 2;
+    cam.panY = py - (wx * sn + wy * c) * s - canvas.height / 2;
+    syncRotUI();
+    dirty = labelsDirty = true;
+  };
+  const setAngleSmooth = newAng => {
+    const baseT = target || cam;
+    const [wx, wy] = centerWorldOf(baseT);
+    const ang = normAngle(newAng), c = Math.cos(ang), sn = Math.sin(ang), s = base() * baseT.zoom;
+    target = { zoom: baseT.zoom, panX: -(wx * c - wy * sn) * s, panY: -(wx * sn + wy * c) * s, angle: ang };
+    dirty = labelsDirty = true;
+  };
+  const rotateBySmooth = deltaRad => setAngleSmooth((target ? target.angle : cam.angle) + deltaRad);
+  const flyTo = (wx, wy, zoom = Math.max(cam.zoom, 6), angle = cam.angle) => {
+    const a = normAngle(angle), c = Math.cos(a), sn = Math.sin(a), s = base() * zoom;
+    target = { zoom, panX: -(wx * c - wy * sn) * s, panY: -(wx * sn + wy * c) * s, angle: a };
     dirty = labelsDirty = true;
   };
 
@@ -190,11 +239,20 @@ document.addEventListener('DOMContentLoaded', async () => {
     $('btnToggleComms').classList.remove('active');
   };
 
-  let drag = false, moved = false, lx = 0, ly = 0;
+  let drag = false, rotDrag = false, moved = false, lx = 0, ly = 0, lastRotAng = 0;
   let pendingHov = null, hovRaf = 0;
+  canvas.oncontextmenu = e => e.preventDefault();
   canvas.onpointerdown = e => {
     closePopovers();
-    drag = true; moved = false; lx = e.clientX; ly = e.clientY; target = null;
+    if (e.button === 2 || (e.button === 0 && (e.altKey || e.shiftKey))) {
+      rotDrag = true;
+      lastRotAng = Math.atan2(e.clientY - innerHeight / 2, e.clientX - innerWidth / 2);
+    } else if (e.button === 0) {
+      drag = true;
+    } else {
+      return;
+    }
+    moved = false; lx = e.clientX; ly = e.clientY; target = null;
     tooltip.classList.add('hidden');
     canvas.setPointerCapture(e.pointerId);
     canvas.style.cursor = 'grabbing';
@@ -202,6 +260,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   canvas.onpointerup = () => {
     const wasMoved = moved;
     drag = false;
+    rotDrag = false;
     canvas.style.cursor = hov >= 0 ? 'pointer' : 'grab';
     if (wasMoved) dirty = true;
   };
@@ -211,7 +270,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (hov >= 0) { hov = -1; hovEdgeCount = 0; dirty = labelsDirty = true; }
   };
   canvas.onpointermove = e => {
-    if (drag) {
+    if (rotDrag) {
+      if (Math.abs(e.clientX - lx) + Math.abs(e.clientY - ly) > 2) moved = true;
+      const dx = e.clientX - innerWidth / 2, dy = e.clientY - innerHeight / 2;
+      const ang = Math.atan2(dy, dx);
+      const delta = (dx * dx + dy * dy) < 24 * 24 ? (e.clientX - lx) * 0.008 : normAngle(ang - lastRotAng);
+      lastRotAng = ang;
+      lx = e.clientX; ly = e.clientY;
+      rotateTo(cam.angle + delta);
+    } else if (drag) {
       if (Math.abs(e.clientX - lx) + Math.abs(e.clientY - ly) > 2) moved = true;
       cam.panX += (e.clientX - lx) * dpr;
       cam.panY += (e.clientY - ly) * dpr;
@@ -223,11 +290,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   };
   const zoomAt = (px, py, f) => {
-    const s0 = scale(), wx = (px - transX()) / s0, wy = (py - transY()) / s0;
+    const [wx, wy] = screenToWorld(px, py);
     cam.zoom = Math.max(0.08, Math.min(cam.zoom * f, 500));
-    const s1 = scale();
-    cam.panX = px - wx * s1 - canvas.width / 2;
-    cam.panY = py - wy * s1 - canvas.height / 2;
+    const c = Math.cos(cam.angle), sn = Math.sin(cam.angle), s1 = scale();
+    cam.panX = px - (wx * c - wy * sn) * s1 - canvas.width / 2;
+    cam.panY = py - (wx * sn + wy * c) * s1 - canvas.height / 2;
     dirty = labelsDirty = true;
   };
   canvas.addEventListener('wheel', e => {
@@ -245,8 +312,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         return;
       }
     }
-    const s = scale();
-    flyTo((e.clientX * dpr - transX()) / s, (e.clientY * dpr - transY()) / s, cam.zoom * 2.5);
+    const [wx, wy] = screenToWorld(e.clientX * dpr, e.clientY * dpr);
+    flyTo(wx, wy, cam.zoom * 2.5);
   };
 
   // --- Dados (carregamento concorrente + lookup seguro denso/esparso) ---
@@ -258,10 +325,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   statusEl.innerText = 'Carregando binários...';
-  let [nbuf, eb, strBuf] = await Promise.all([
+  let [nbuf, eb, strBuf, doiBuf] = await Promise.all([
     fetchBuffer('nodes.bin'),
     fetchBuffer('edges.bin'),
-    fetchBuffer('strings.bin')
+    fetchBuffer('strings.bin'),
+    fetchBuffer('dois.bin').catch(() => null),
   ]);
 
   let dv = new DataView(nbuf);
@@ -313,7 +381,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   let edgeU32 = new Uint32Array(eb);
   const E = eb.byteLength / 8;
-  statusEl.innerText = 'Indexando arestas...';
+  statusEl.innerText = 'Indexando citações...';
   await new Promise(r => setTimeout(r));
   const g = GraphAlgos.buildCSR(edgeU32, E, N, lookup, minId);
   edgeU32 = null; eb = null; lookup = null;
@@ -324,6 +392,28 @@ document.addEventListener('DOMContentLoaded', async () => {
   strBuf = null;
   const decoder = new TextDecoder();
   const titleOf = i => decoder.decode(strings.subarray(titleOff[i], titleOff[i] + titleLen[i]));
+
+  let doiBytes = null, doiOff = null;
+  if (doiBuf && doiBuf.byteLength > 0) {
+    doiBytes = new Uint8Array(doiBuf);
+    doiOff = new Uint32Array(N + 1);
+    let idx = 0, p = 0;
+    doiOff[0] = 0;
+    while (p < doiBytes.length && idx < N) {
+      if (doiBytes[p] === 10) doiOff[++idx] = p + 1;
+      p++;
+    }
+    while (idx < N) doiOff[++idx] = doiBytes.length;
+  }
+  doiBuf = null;
+  const doiOf = i => {
+    if (!doiBytes) return '';
+    const a = doiOff[i];
+    let b = doiOff[i + 1];
+    if (b > a && doiBytes[b - 1] === 10) b--;
+    if (b > a && doiBytes[b - 1] === 13) b--;
+    return b > a ? decoder.decode(doiBytes.subarray(a, b)) : '';
+  };
 
   const titleCache = new Map();
   const cachedTitleOf = i => {
@@ -465,7 +555,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   };
   buildGrid();
 
-  // Arestas de fundo: até PER_NODE_K links estruturais por nó (prioriza mesma comunidade e menor distância)
+  // Arestas de fundo: até PER_NODE_K citações estruturais por artigo (prioriza mesma comunidade e menor distância)
   statusEl.innerText = 'Selecionando espinha dorsal...';
   await new Promise(r => setTimeout(r));
   const MAX_BG_EDGES = 550000, PER_NODE_K = 6;
@@ -473,21 +563,29 @@ document.addEventListener('DOMContentLoaded', async () => {
   let w = 0;
   for (let r = 0; r < N && w < MAX_BG_EDGES; r++) {
     const u = byDeg[r];
-    const start = g.outOff[u], end = g.outOff[u + 1];
-    const outLen = end - start;
-    if (outLen <= 0) continue;
     const ux = pos[u * 2], uy = pos[u * 2 + 1], uc = comm[u];
-    if (outLen <= PER_NODE_K) {
+    const outStart = g.outOff[u], outEnd = g.outOff[u + 1];
+    const useIn = outEnd - outStart <= 0;
+    const start = useIn ? g.inOff[u] : outStart;
+    const end = useIn ? g.inOff[u + 1] : outEnd;
+    const adj = useIn ? g.inAdj : g.outAdj;
+    const len = end - start;
+    if (len <= 0) continue;
+    if (len <= PER_NODE_K) {
       for (let k = start; k < end && w < MAX_BG_EDGES; k++) {
-        const v = g.outAdj[k];
-        if (v !== u) { tmpS[w] = u; tmpT[w] = v; w++; }
+        const v = adj[k];
+        if (v !== u) {
+          tmpS[w] = useIn ? v : u;
+          tmpT[w] = useIn ? u : v;
+          w++;
+        }
       }
     } else {
       const bestV = new Int32Array(PER_NODE_K).fill(-1);
       const bestScore = new Float64Array(PER_NODE_K).fill(1e18);
-      const stride = Math.max(1, Math.floor(outLen / 64));
+      const stride = Math.max(1, Math.floor(len / 64));
       for (let k = start; k < end; k += stride) {
-        const v = g.outAdj[k];
+        const v = adj[k];
         if (v === u) continue;
         const dx = pos[v * 2] - ux, dy = pos[v * 2 + 1] - uy;
         const score = (dx * dx + dy * dy) * (comm[v] === uc ? 0.35 : 1.0);
@@ -496,7 +594,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (score < bestScore[worstIdx]) { bestScore[worstIdx] = score; bestV[worstIdx] = v; }
       }
       for (let j = 0; j < PER_NODE_K && w < MAX_BG_EDGES; j++) {
-        if (bestV[j] >= 0) { tmpS[w] = u; tmpT[w] = bestV[j]; w++; }
+        const v = bestV[j];
+        if (v >= 0) {
+          tmpS[w] = useIn ? v : u;
+          tmpT[w] = useIn ? u : v;
+          w++;
+        }
       }
     }
   }
@@ -577,7 +680,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     : sel >= 0 ? selTitle
     : filterComm >= 0 ? 'Grupo: ' + commTitle(filterComm)
     : netMode ? 'Modo Rede ativo'
-    : (edgeVerts / 2).toLocaleString() + ' arestas base';
+    : (edgeVerts / 2).toLocaleString() + ' citações base';
   setStatus();
 
   // --- Renderização ---
@@ -587,6 +690,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     u(p, 'u_res', canvas.width, canvas.height);
     u(p, 'u_scale', scale());
     u(p, 'u_trans', transX(), transY());
+    u(p, 'u_rot', Math.cos(cam.angle), Math.sin(cam.angle));
   };
 
   let spread = 1, grav = 0;
@@ -702,12 +806,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     ctx.clearRect(0, 0, lab.width, lab.height);
     if (!showLabels) return;
     const s = scale(), tx = transX(), ty = transY(), W = lab.width, H = lab.height, placed = [];
+    const cosA = Math.cos(cam.angle), sinA = Math.sin(cam.angle);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
     let curFont = '';
-    const put = (t, wx, wy, size, fill, a = 1, bold = false) => {
-      const x = wx * s + tx, y = wy * s + ty;
+    const put = (t, wx, wy, size, fill, a = 1, bold = false, pyOff = 0) => {
+      const x = (wx * cosA - wy * sinA) * s + tx;
+      const y = (wx * sinA + wy * cosA) * s + ty - pyOff;
       if (x < 0 || y < 0 || x > W || y > H) return;
       const font = `${bold ? '600 ' : ''}${size * dpr}px 'Inter', -apple-system, BlinkMacSystemFont, sans-serif`;
       if (font !== curFont) { ctx.font = font; curFont = font; }
@@ -730,26 +836,30 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
 
     if (hl) {
-      hl.centers.forEach((i, k) => put(hl.centerTitles[k], nodeX(i), nodeY(i) - 16 * dpr / s, 13.5, '#eceef2', 1, true));
+      hl.centers.forEach((i, k) => put(shortLabel(hl.centerTitles[k], 62), nodeX(i), nodeY(i), 13.5, '#eceef2', 1, true, 16 * dpr));
       let hlPlaced = 0;
       for (const [i, t] of hl.labels) {
         const before = placed.length;
-        put(t, nodeX(i), nodeY(i) - 12 * dpr / s, 11.5, '#d4d7e0', 0.95);
+        put(shortLabel(t, 44), nodeX(i), nodeY(i), 11.5, '#d4d7e0', 0.95, false, 12 * dpr);
         if (placed.length > before && ++hlPlaced >= 85) break;
       }
     }
 
     if (hov >= 0 && hov !== sel && (!hl || !hl.centers.includes(hov))) {
-      put(cachedTitleOf(hov), nodeX(hov), nodeY(hov) - 14 * dpr / s, 12, '#eceef2', 1, true);
+      put(shortLabel(cachedTitleOf(hov), 62), nodeX(hov), nodeY(hov), 12, '#eceef2', 1, true, 14 * dpr);
     }
 
     if (hideBg()) { ctx.globalAlpha = 1; return; }
 
     const md = minDeg, dc = drawCount(), G = 1 - grav;
-    const padX = 80 * dpr / s, padY = 24 * dpr / s;
-    const vx0 = -tx / s - padX, vx1 = (W - tx) / s + padX;
-    const vy0 = -ty / s - padY, vy1 = (H - ty) / s + padY;
-    const wxCam = (W * 0.5 - tx) / s, wyCam = (H * 0.5 - ty) / s;
+    const padPxX = 80 * dpr, padPxY = 24 * dpr;
+    const c00 = screenToWorld(-padPxX, -padPxY), c10 = screenToWorld(W + padPxX, -padPxY);
+    const c01 = screenToWorld(-padPxX, H + padPxY), c11 = screenToWorld(W + padPxX, H + padPxY);
+    const vx0 = Math.min(c00[0], c10[0], c01[0], c11[0]);
+    const vx1 = Math.max(c00[0], c10[0], c01[0], c11[0]);
+    const vy0 = Math.min(c00[1], c10[1], c01[1], c11[1]);
+    const vy1 = Math.max(c00[1], c10[1], c01[1], c11[1]);
+    const [wxCam, wyCam] = screenToWorld(W * 0.5, H * 0.5);
     const labeledHubs = new Set();
 
     // 1) Rótulos de comunidades: entrada logarítmica por tamanho, saída pelo raio espacial real na tela
@@ -782,7 +892,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const { c, hub, wx, wy, ca } = commCand[k];
         const fSize = counts[c] >= 20000 ? 15 : counts[c] >= 1000 ? 13.5 : 12.5;
         const before = placed.length;
-        put(commNames[c], wx, wy, fSize, rgb(c), ca, true);
+        put(shortLabel(commNames[c], 38), wx, wy, fSize, rgb(c), ca, true);
         if (placed.length > before) {
           labeledHubs.add(hub);
           commPlaced++;
@@ -795,7 +905,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       const liveX = i => { const c2 = comm[i] * 2; return c0[c2] * spread + (pos0[i * 2] - c0[c2]) * G; };
       const liveY = i => { const c2 = comm[i] * 2; return c0[c2 + 1] * spread + (pos0[i * 2 + 1] - c0[c2 + 1]) * G; };
       const maxArt = Math.min(90, Math.floor(10 + 15 * Math.log2(cam.zoom)));
-      const yOff = cam.zoom >= 6 ? (8 * dpr / s) : 0;
+      const pyOff = cam.zoom >= 6 ? 8 * dpr : 0;
       const gx0 = gcellX(vx0), gx1 = gcellX(vx1), gy0 = gcellY(vy0), gy1 = gcellY(vy1);
       const nCells = (gx1 - gx0 + 1) * (gy1 - gy0 + 1);
       let artPlaced = 0;
@@ -809,8 +919,8 @@ document.addEventListener('DOMContentLoaded', async () => {
           const wx = liveX(i), wy = liveY(i);
           if (wx < vx0 || wx > vx1 || wy < vy0 || wy > vy1) continue;
           const before = placed.length;
-          const major = deg[i] >= 2500;
-          put(cachedTitleOf(i), wx, wy - yOff, major ? 12.5 : 12, '#c8ccd6', 0.88, major);
+          const major = deg[i] >= 1500;
+          put(shortLabel(cachedTitleOf(i), 44), wx, wy, major ? 12.5 : 12, '#c8ccd6', 0.88, major, pyOff);
           if (placed.length > before) artPlaced++;
         }
       } else {
@@ -835,8 +945,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         for (let k = 0; k < cand.length && artPlaced < maxArt; k++) {
           const i = cand[k];
           const before = placed.length;
-          const major = deg[i] >= 2500;
-          put(cachedTitleOf(i), liveX(i), liveY(i) - yOff, major ? 12.5 : 12, '#c8ccd6', 0.90, major);
+          const major = deg[i] >= 1500;
+          put(shortLabel(cachedTitleOf(i), 44), liveX(i), liveY(i), major ? 12.5 : 12, '#c8ccd6', 0.90, major, pyOff);
           if (placed.length > before) artPlaced++;
         }
       }
@@ -851,12 +961,16 @@ document.addEventListener('DOMContentLoaded', async () => {
       dirty = labelsDirty = true;
     }
     if (target) {
+      const da = normAngle(target.angle - cam.angle);
       cam.zoom += (target.zoom - cam.zoom) * 0.12;
       cam.panX += (target.panX - cam.panX) * 0.12;
       cam.panY += (target.panY - cam.panY) * 0.12;
+      cam.angle = normAngle(cam.angle + da * 0.12);
+      syncRotUI();
       dirty = labelsDirty = true;
-      if (Math.abs(target.zoom - cam.zoom) < 0.005 && Math.abs(target.panX - cam.panX) < 0.3 && Math.abs(target.panY - cam.panY) < 0.3) {
+      if (Math.abs(target.zoom - cam.zoom) < 0.005 && Math.abs(target.panX - cam.panX) < 0.3 && Math.abs(target.panY - cam.panY) < 0.3 && Math.abs(da) < 0.002) {
         Object.assign(cam, target);
+        syncRotUI();
         target = null;
       }
     }
@@ -867,7 +981,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // --- Hover / clique ---
   function nearest(mx, my) {
-    const s = scale(), wx = (mx - transX()) / s, wy = (my - transY()) / s;
+    const s = scale(), [wx, wy] = screenToWorld(mx, my);
     const r = Math.max(10, 14 * nodeSize) * dpr / s, md = minDeg, dc = drawCount();
     let best = r * r, hit = -1;
     if (focusPath()) {
@@ -938,8 +1052,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (h < 0) return tooltip.classList.add('hidden');
     tooltip.innerHTML = `<div class="ttTitle">${esc(titleOf(h))}</div>` +
       `<div class="ttMeta"><span class="dot" style="background:${rgb(comm[h])}"></span>` +
-      `<span>${esc(commTitle(comm[h]))}</span><span>·</span>` +
-      `<span class="monoMeta">${deg[h].toLocaleString()}</span></div>`;
+      `<span>${esc(shortLabel(commTitle(comm[h]), 40))}</span><span>·</span>` +
+      `<span class="monoMeta">${GraphAlgos.inDegree(g, h).toLocaleString()} cit. · ${GraphAlgos.outDegree(g, h).toLocaleString()} refs</span></div>`;
     tooltip.style.left = '0px';
     tooltip.style.top = '0px';
     tooltip.classList.remove('hidden');
@@ -949,7 +1063,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   canvas.onclick = e => {
-    if (moved || e.detail > 1) return;
+    if (moved || e.detail > 1 || e.button !== 0) return;
     const h = nearest(e.clientX * dpr, e.clientY * dpr);
     // só o caminho na tela: clique seleciona/inspeciona o nó sem desfazer o caminho
     if (focusPath()) {
@@ -959,7 +1073,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (netMode) {
       if (h >= 0) {
         if (netSources.size === 0) {
-          savedGlobalCam = { zoom: cam.zoom, panX: cam.panX, panY: cam.panY };
+          savedGlobalCam = { zoom: cam.zoom, panX: cam.panX, panY: cam.panY, angle: cam.angle };
           lastNetSeedMs = performance.now();
           netSources.set(h, 1);
           computeNet();
@@ -1063,13 +1177,16 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   function fitNodes(list) {
+    const c = Math.cos(cam.angle), sn = Math.sin(cam.angle);
     let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
     for (const i of list) {
       const x = nodeX(i), y = nodeY(i);
-      x0 = Math.min(x0, x); x1 = Math.max(x1, x);
-      y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+      const rx = x * c - y * sn, ry = x * sn + y * c;
+      x0 = Math.min(x0, rx); x1 = Math.max(x1, rx);
+      y0 = Math.min(y0, ry); y1 = Math.max(y1, ry);
     }
-    flyTo((x0 + x1) / 2, (y0 + y1) / 2, Math.min(40, Math.max(0.1, 1.35 / Math.max(x1 - x0, y1 - y0, 0.04))));
+    const rcx = (x0 + x1) / 2, rcy = (y0 + y1) / 2;
+    flyTo(c * rcx + sn * rcy, -sn * rcx + c * rcy, Math.min(40, Math.max(0.1, 1.35 / Math.max(x1 - x0, y1 - y0, 0.04))));
   }
 
   function fillNeighborsList(level1) {
@@ -1078,9 +1195,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     const nl = $('neighborsList');
     nl.innerHTML = '';
     for (const ni of shown) {
+      const t = titleOf(ni);
       const chip = document.createElement('span');
       chip.className = 'neighborChip';
-      chip.textContent = titleOf(ni);
+      chip.title = t;
+      const lbl = document.createElement('span');
+      lbl.className = 'chipLabel';
+      lbl.textContent = t;
+      chip.appendChild(lbl);
       chip.style.setProperty('--c', rgb(comm[ni]));
       chip.onclick = () => {
         if (netMode) {
@@ -1105,10 +1227,23 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!keepPath) pathHL = null;
     updateSelBuf();
     $('infoTitle').textContent = selTitle;
-    $('infoDeg').textContent = `${deg[i].toLocaleString()} (↑${GraphAlgos.outDegree(g, i)} ↓${GraphAlgos.inDegree(g, i)})`;
-    $('infoComm').textContent = commTitle(comm[i]);
+    $('infoDeg').textContent = `${deg[i].toLocaleString()} (${GraphAlgos.inDegree(g, i).toLocaleString()} cit. · ${GraphAlgos.outDegree(g, i).toLocaleString()} refs)`;
+    $('infoDeg').title = 'Total de conexões (citado por · referências)';
+    const cName = commTitle(comm[i]);
+    $('infoComm').textContent = cName;
+    $('infoComm').title = cName;
     $('infoCommDot').style.background = rgb(comm[i]);
-    $('wikiLink').href = 'https://pt.wikipedia.org/wiki/' + encodeURIComponent(selTitle.replace(/ /g, '_'));
+    $('articleLink').href = /^W\d+$/.test(selTitle)
+      ? 'https://openalex.org/' + selTitle
+      : 'https://openalex.org/works?page=1&filter=title.search:' + encodeURIComponent(selTitle.replace(/[,:|]/g, ' '));
+    const doi = doiOf(i);
+    if (doi) {
+      $('doiLink').textContent = doi;
+      $('doiLink').href = 'https://doi.org/' + encodeURI(doi);
+      $('infoDoiRow').classList.remove('hidden');
+    } else {
+      $('infoDoiRow').classList.add('hidden');
+    }
     infoPanel.classList.remove('hidden');
   }
 
@@ -1228,7 +1363,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       GraphAlgos.syncNetLayout(netSim, null);
       netHL = null;
       netNodeSet = new Set();
-      $('netSummary').textContent = 'Selecione um nó ou busque um artigo.';
+      $('netSummary').textContent = 'Selecione um artigo ou busque pelo título.';
       $('netSourcesList').innerHTML = '';
       return refreshHL();
     }
@@ -1288,11 +1423,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       centerTitles,
       labels,
       fit: r.nodes,
-      status: `Rede: ${r.nodes.length.toLocaleString()} nós · ${centers.length} raiz${centers.length > 1 ? 'es' : ''}`
+      status: `Rede: ${r.nodes.length.toLocaleString()} artigos · ${centers.length} raiz${centers.length > 1 ? 'es' : ''}`
     };
     applyNetEdgeAlpha();
 
-    $('netSummary').textContent = `${r.nodes.length.toLocaleString()} nós · ${totalEdges.toLocaleString()} arestas` +
+    $('netSummary').textContent = `${r.nodes.length.toLocaleString()} artigos · ${totalEdges.toLocaleString()} citações` +
       (r.truncated ? ' (truncado)' : '');
 
     const listEl = $('netSourcesList');
@@ -1332,7 +1467,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   function expandNetNode(i, fitAfter = false) {
     if (netSources.size === 0 && !savedGlobalCam) {
-      savedGlobalCam = { zoom: cam.zoom, panX: cam.panX, panY: cam.panY };
+      savedGlobalCam = { zoom: cam.zoom, panX: cam.panX, panY: cam.panY, angle: cam.angle };
     }
     const cur = netSources.get(i) || 0;
     const res = GraphAlgos.expandSourceDepth(g, netNodeSet, i, cur, netDir, 8);
@@ -1356,7 +1491,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     $('btnNet').classList.toggle('active', on);
     $('netPanel').classList.toggle('hidden', !on);
     if (on) {
-      if (!wasOn && !savedGlobalCam) savedGlobalCam = { zoom: cam.zoom, panX: cam.panX, panY: cam.panY };
+      if (!wasOn && !savedGlobalCam) savedGlobalCam = { zoom: cam.zoom, panX: cam.panX, panY: cam.panY, angle: cam.angle };
       clearPath();
       pathPanel.classList.add('hidden');
       $('btnPath').classList.remove('active');
@@ -1396,7 +1531,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   const goto = i => {
     if (netMode) {
-      if (netSources.size === 0 && !savedGlobalCam) savedGlobalCam = { zoom: cam.zoom, panX: cam.panX, panY: cam.panY };
+      if (netSources.size === 0 && !savedGlobalCam) savedGlobalCam = { zoom: cam.zoom, panX: cam.panX, panY: cam.panY, angle: cam.angle };
       if (!netNodeSet.has(i)) { netSources.set(i, 1); computeNet(); }
       selectNodeInNet(i);
       flyTo(nodeX(i), nodeY(i), Math.max(cam.zoom, 4));
@@ -1451,20 +1586,84 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('hoodDir').onchange = e => { hoodDir = e.target.value; computeHood(); };
   $('fitHood').onclick = () => { if (hoodHL) fitNodes(hoodHL.fit); };
 
-  // --- Busca: títulos que começam com o termo vêm primeiro; depois por grau ---
-  // O índice rápido só tem artigos de grau >= 60; "Buscar em todos" varre todos os títulos.
+  // --- Busca: títulos e DOIs ---
+  // O índice rápido só tem artigos de grau >= 60; buscas por DOI ou "Buscar em todos" varrem todo o grafo.
   const pool = [];
   for (let i = 0; i < N; i++) if (deg[i] >= 60) { const t = titleOf(i); pool.push({ i, t, l: t.toLowerCase(), d: deg[i] }); }
   pool.sort((a, b) => b.d - a.d);
   const rank = (arr, q) => arr.sort((a, b) => (b.l.startsWith(q) - a.l.startsWith(q)) || (b.d - a.d)).slice(0, 8);
 
+  const encoder = new TextEncoder();
+  const normalizeDoiQuery = raw => raw.trim().toLowerCase().replace(/^(?:https?:\/\/(?:dx\.)?doi\.org\/|doi:)+/i, '').trim();
+  const looksLikeDoi = raw => {
+    const s = raw.trim().toLowerCase();
+    return s.startsWith('10.') || s.includes('doi.org/') || s.startsWith('doi:');
+  };
+
+  function searchByDoi(qNorm, maxRes = 8) {
+    if (!doiBytes || !qNorm) return [];
+    const q = encoder.encode(qNorm);
+    const qLen = q.length;
+    if (qLen === 0) return [];
+    const isPrefix10 = qNorm.startsWith('10.') && qLen >= 4;
+    const matches = [];
+    const qFirst = q[0], qLast = q[qLen - 1], q3 = isPrefix10 ? q[3] : 0;
+    for (let i = 0; i < N; i++) {
+      const a = doiOff[i];
+      let b = doiOff[i + 1];
+      if (b > a && doiBytes[b - 1] === 10) b--;
+      if (b > a && doiBytes[b - 1] === 13) b--;
+      const len = b - a;
+      if (len < qLen) continue;
+      let matchPos = -1;
+      if (isPrefix10) {
+        if (doiBytes[a + 3] !== q3 || doiBytes[a + qLen - 1] !== qLast) continue;
+        let ok = true;
+        for (let k = 0; k < qLen; k++) {
+          if (doiBytes[a + k] !== q[k]) { ok = false; break; }
+        }
+        if (ok) matchPos = a;
+      } else {
+        const lim = b - qLen;
+        for (let p = a; p <= lim; p++) {
+          if (doiBytes[p] !== qFirst || doiBytes[p + qLen - 1] !== qLast) continue;
+          let ok = true;
+          for (let k = 1; k < qLen - 1; k++) {
+            if (doiBytes[p + k] !== q[k]) { ok = false; break; }
+          }
+          if (ok) { matchPos = p; break; }
+        }
+      }
+      if (matchPos >= 0) {
+        const exact = len === qLen ? 2 : matchPos === a ? 1 : 0;
+        matches.push({ i, t: titleOf(i), l: '', d: deg[i], doi: doiOf(i), exact });
+        if (exact === 2 && matches.length >= maxRes) break;
+        if (matches.length >= 200) break;
+      }
+    }
+    matches.sort((x, y) => (y.exact - x.exact) || (y.d - x.d));
+    return matches.slice(0, maxRes);
+  }
+
   function fullSearch(q) {
+    const out = [], seen = new Set();
+    if (doiBytes && q.length >= 4) {
+      for (const hit of searchByDoi(normalizeDoiQuery(q), 8)) {
+        seen.add(hit.i);
+        out.push(hit);
+      }
+    }
     const m = [];
     for (let i = 0; i < N && m.length < 3000; i++) {
+      if (seen.has(i)) continue;
       const t = titleOf(i), l = t.toLowerCase();
       if (l.includes(q)) m.push({ i, t, l, d: deg[i] });
     }
-    return rank(m, q);
+    for (const hit of rank(m, q)) {
+      if (out.length >= 8) break;
+      out.push(hit);
+    }
+    return out;
   }
 
   function makeSearch(input, results, onPick, onEdit) {
@@ -1485,7 +1684,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         const item = document.createElement('div');
         item.className = 'searchItem';
         item.dataset.pick = '1';
-        item.innerHTML = `<span>${esc(p.t)}</span><span class="searchDeg">${p.d}</span>`;
+        item.title = p.doi ? `${p.t}\nDOI: ${p.doi}` : p.t;
+        item.innerHTML = p.doi
+          ? `<div class="searchItemMain"><span>${esc(p.t)}</span><span class="searchDoi">${esc(p.doi)}</span></div><span class="searchDeg">${p.d}</span>`
+          : `<span>${esc(p.t)}</span><span class="searchDeg">${p.d}</span>`;
         item._pick = p;
         item.onclick = () => { hide(); onPick(p); };
         results.appendChild(item);
@@ -1509,6 +1711,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       const q = input.value.trim().toLowerCase();
       first = null;
       if (q.length < 2) return hide();
+      if (doiBytes && looksLikeDoi(q)) {
+        const qNorm = normalizeDoiQuery(q);
+        if (qNorm.length < 5) return hide();
+        return render(searchByDoi(qNorm), q, true);
+      }
       render(rank(pool.filter(p => p.l.includes(q)).slice(0, 200), q), q, false);
     };
     input.onkeydown = e => {
@@ -1594,10 +1801,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       const t0 = performance.now();
       const r = GraphAlgos.shortestPath(g, pathFrom, pathTo, directed);
       const ms = Math.round(performance.now() - t0);
-      const info = `${r.visited.toLocaleString()} nós · ${ms} ms`;
+      const info = `${r.visited.toLocaleString()} artigos · ${ms} ms`;
       if (!r.path) {
         pathHL = null;
-        pathResult.innerHTML = `<div class="summary warn">Sem rota ${directed ? 'direcionada' : 'entre os nós'}.` +
+        pathResult.innerHTML = `<div class="summary warn">Sem rota ${directed ? 'direcionada de citações' : 'entre os artigos'}.` +
           `${directed ? ' Tente Não direcionado.' : ''}</div><div class="monoMeta">${info}</div>`;
         return refreshHL();
       }
@@ -1620,7 +1827,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           const f = GraphAlgos.hasEdge(g, p[k - 1], v), b = GraphAlgos.hasEdge(g, v, p[k - 1]);
           const a = document.createElement('div');
           a.className = 'pathArrow';
-          a.textContent = f && b ? '↕ bidirecional' : f ? '↓ saída' : '↑ entrada';
+          a.textContent = f && b ? '↕ citação mútua' : f ? '↓ cita' : '↑ citado por';
           pathResult.appendChild(a);
         }
         const step = document.createElement('div');
@@ -1639,14 +1846,23 @@ document.addEventListener('DOMContentLoaded', async () => {
   };
 
   addEventListener('keydown', e => {
+    const inInput = /INPUT|SELECT/.test(document.activeElement.tagName);
     if (e.key === 'Escape') {
       closePopovers();
       if (netMode) { netSources.clear(); setNetMode(false); }
       pathPanel.classList.add('hidden');
       $('btnPath').classList.remove('active');
       clearSelection(); clearPath(); document.activeElement.blur();
+    } else if (!inInput && e.key === '/') {
+      e.preventDefault();
+      searchInput.focus();
+    } else if (!inInput && (e.key === 'q' || e.key === 'Q')) {
+      rotateBySmooth(-Math.PI / 12);
+    } else if (!inInput && (e.key === 'e' || e.key === 'E')) {
+      rotateBySmooth(Math.PI / 12);
+    } else if (!inInput && e.key === '0') {
+      setAngleSmooth(0);
     }
-    else if (e.key === '/' && !/INPUT|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); searchInput.focus(); }
   });
 
   // Popovers de Vista e Grupos
@@ -1671,6 +1887,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   $('btnZoomIn').onclick = () => { target = null; zoomAt(canvas.width / 2, canvas.height / 2, 1.45); };
   $('btnZoomOut').onclick = () => { target = null; zoomAt(canvas.width / 2, canvas.height / 2, 1 / 1.45); };
+  $('btnRotLeft').onclick = () => rotateBySmooth(-Math.PI / 12);
+  $('btnRotRight').onclick = () => rotateBySmooth(Math.PI / 12);
+  $('rotReadout').onclick = () => setAngleSmooth(0);
+  $('sliderRot').oninput = e => { target = null; rotateTo((+e.target.value) * Math.PI / 180); };
 
   // --- Espalhamento / gravidade ao vivo na GPU (oninput) + sync CPU ao soltar (onchange) ---
   function updateLiveLayout() {
@@ -1730,7 +1950,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (netMode) { netSources.clear(); setNetMode(false); }
     pathPanel.classList.add('hidden');
     $('btnPath').classList.remove('active');
-    target = { zoom: 1, panX: 0, panY: 0 }; clearSelection(); clearPath(); setFilter(-1);
+    target = { zoom: 1, panX: 0, panY: 0, angle: 0 }; clearSelection(); clearPath(); setFilter(-1);
   };
 
   // --- Comunidades ---
@@ -1738,6 +1958,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   for (const c of top) {
     const row = document.createElement('div');
     row.className = 'commRow';
+    row.title = commTitle(c);
     row.innerHTML = `<span class="dot" style="background:${rgb(c)}"></span><span>${esc(commTitle(c))}</span>` +
       `<span class="cnt">${counts[c].toLocaleString()}</span>`;
     row.onclick = () => setFilter(filterComm === c ? -1 : c);
@@ -1746,13 +1967,17 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   function focusCommunity(c) {
+    const cs = Math.cos(cam.angle), sn = Math.sin(cam.angle);
     let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
     for (let i = 0; i < N; i++) {
       if (comm[i] !== c) continue;
-      x0 = Math.min(x0, pos[i * 2]); x1 = Math.max(x1, pos[i * 2]);
-      y0 = Math.min(y0, pos[i * 2 + 1]); y1 = Math.max(y1, pos[i * 2 + 1]);
+      const x = pos[i * 2], y = pos[i * 2 + 1];
+      const rx = x * cs - y * sn, ry = x * sn + y * cs;
+      x0 = Math.min(x0, rx); x1 = Math.max(x1, rx);
+      y0 = Math.min(y0, ry); y1 = Math.max(y1, ry);
     }
-    flyTo((x0 + x1) / 2, (y0 + y1) / 2, Math.min(30, Math.max(1.8, 1.8 / Math.max(x1 - x0, y1 - y0, 0.08))));
+    const rcx = (x0 + x1) / 2, rcy = (y0 + y1) / 2;
+    flyTo(cs * rcx + sn * rcy, -sn * rcx + cs * rcy, Math.min(30, Math.max(1.8, 1.8 / Math.max(x1 - x0, y1 - y0, 0.08))));
   }
 
   function setFilter(c) {

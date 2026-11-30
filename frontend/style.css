@@ -96,7 +96,7 @@ html, body {
   position: absolute;
   bottom: 12px;
   left: 12px;
-  max-width: calc(100vw - 200px);
+  max-width: calc(100vw - 320px);
 }
 
 #bottomRightHud {
@@ -212,6 +212,28 @@ kbd {
 }
 
 .searchItem span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.searchItemMain {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.searchItemMain span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.searchDoi {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -366,6 +388,7 @@ button {
 .panelHeader h3 {
   font-size: 13px;
   font-weight: 600;
+  line-height: 1.35;
   color: var(--text-primary);
   letter-spacing: -0.01em;
   word-break: break-word;
@@ -575,13 +598,18 @@ select.textField option {
 .infoCommName {
   color: var(--text-primary);
   font-weight: 500;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .metaSep {
   color: var(--text-muted);
 }
 
-#wikiLink {
+#articleLink {
   margin-left: auto;
   display: inline-flex;
   align-items: center;
@@ -591,7 +619,39 @@ select.textField option {
   font-size: 11.5px;
 }
 
-#wikiLink:hover {
+#articleLink:hover {
+  color: var(--text-primary);
+}
+
+.infoDoiRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 11px;
+}
+
+.doiLabel {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  padding: 1px 4px;
+  flex: 0 0 auto;
+}
+
+#doiLink {
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+#doiLink:hover {
   color: var(--text-primary);
 }
 
@@ -630,13 +690,22 @@ select.textField option {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  max-width: 100%;
   padding: 3px 7px;
   background: rgba(255, 255, 255, 0.03);
   border: 1px solid var(--border-subtle);
   border-radius: 5px;
   color: var(--text-secondary);
   font-size: 11.5px;
+  line-height: 1.35;
   cursor: pointer;
+}
+
+.neighborChip .chipLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .neighborChip::before {
@@ -752,14 +821,25 @@ select.textField option {
   padding: 0 2px;
 }
 
+#rotReadout {
+  min-width: 38px;
+  padding: 0 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
 /* --- Tooltip --- */
 #tooltip {
   position: absolute;
+  max-width: 340px;
   background: var(--bg-elevated);
   color: var(--text-primary);
   border: 1px solid var(--border-strong);
   padding: 6px 9px;
   border-radius: 6px;
+  line-height: 1.35;
   pointer-events: none;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
   z-index: 100;
@@ -780,6 +860,13 @@ select.textField option {
   gap: 5px;
   font-size: 11px;
   color: var(--text-secondary);
+}
+
+.ttMeta span:nth-child(2) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .hidden {

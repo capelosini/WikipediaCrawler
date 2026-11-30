@@ -1,16 +1,16 @@
-// Algoritmos de grafo para o Wikipedia Graph Explorer (sem dependência de DOM/WebGL).
+// Algoritmos de grafo para o Explorador de Citações (sem dependência de DOM/WebGL).
 //
-// O grafo é guardado em CSR (compressed sparse row), uma vez para links que saem
-// ("out") e outra para links que entram ("in"):
-//   outOff[i] .. outOff[i+1]  ->  faixa de outAdj com os destinos dos links do nó i
-//   inOff[i]  .. inOff[i+1]   ->  faixa de inAdj com as origens dos links que chegam em i
-// Com 30M de arestas isso ocupa ~240 MB em 2 Uint32Array, sem objetos por nó.
+// O grafo é guardado em CSR (compressed sparse row), uma vez para citações de saída
+// ("out": referências feitas pelo artigo) e outra para citações de entrada ("in": artigos que o citam):
+//   outOff[i] .. outOff[i+1]  ->  faixa de outAdj com os artigos citados pelo nó i
+//   inOff[i]  .. inOff[i+1]   ->  faixa de inAdj com os artigos que citam o nó i
+// Com ~33M de arestas isso ocupa ~260 MB em 2 Uint32Array, sem objetos por nó.
 (function (root) {
   'use strict';
 
   const MODES = { out: 1, in: 2, both: 3 };
 
-  // edges: Uint32Array [src0, dst0, src1, dst1, ...] com os ids originais do Neo4j.
+  // edges: Uint32Array [src0, dst0, src1, dst1, ...] com os ids originais do export binário.
   // lookup pode ser um array/TypedArray (valores < 0 ou >= N são ignorados) ou função (id) => índice.
   function buildCSR(edges, E, N, lookup, minId) {
     const outOff = new Uint32Array(N + 1), inOff = new Uint32Array(N + 1);
@@ -102,9 +102,9 @@
     return { order: queue.subarray(0, tail), levelStart, dist, parent };
   }
 
-  // Menor caminho (em número de links) entre s e t por BFS bidirecional com buffers reutilizáveis.
-  // directed = true : segue o sentido dos links (s -> ... -> t).
-  // directed = false: ignora o sentido dos links.
+  // Menor caminho (em número de saltos) entre s e t por BFS bidirecional com buffers reutilizáveis.
+  // directed = true : segue o sentido das citações (s cita ... -> t).
+  // directed = false: ignora o sentido das citações.
   // Retorna { path: number[] | null, visited, length } onde path inclui s e t.
   function shortestPath(g, s, t, directed) {
     if (s === t) return { path: [s], visited: 1, length: 0 };
