@@ -5,7 +5,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const statusEl = $('status'), tooltip = $('tooltip'), infoPanel = $('infoPanel');
   const searchInput = $('searchInput'), searchResults = $('searchResults');
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const gl = canvas.getContext('webgl2');
+  const gl = canvas.getContext('webgl2', { alpha: false, antialias: false });
   const esc = s => s.replace(/[&<>]/g, c => '&#' + c.charCodeAt(0) + ';');
 
   let dirty = true, labelsDirty = true;
@@ -41,26 +41,53 @@ document.addEventListener('DOMContentLoaded', async () => {
     return p;
   };
 
+  const gridProg = program(`
+    void main() {
+      vec2 p[3] = vec2[](vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+      gl_Position = vec4(p[gl_VertexID], 0.0, 1.0);
+    }`, `
+    uniform vec2 u_res, u_trans;
+    uniform float u_scale, u_dpr;
+    out vec4 o;
+    void main() {
+      vec2 px = vec2(gl_FragCoord.x, u_res.y - gl_FragCoord.y);
+      vec2 w = (px - u_trans) / u_scale;
+      float lvl = log2(max(1e-6, (28.0 * u_dpr) / u_scale));
+      float fl = floor(lvl);
+      float f = lvl - fl;
+      float s0 = exp2(fl), s1 = s0 * 2.0;
+      vec2 g0 = abs(fract(w / s0 + 0.5) - 0.5) * s0 * u_scale;
+      vec2 g1 = abs(fract(w / s1 + 0.5) - 0.5) * s1 * u_scale;
+      float r = 1.05 * u_dpr;
+      float d0 = (1.0 - smoothstep(r - 0.5, r + 0.5, length(g0))) * (1.0 - f);
+      float d1 = 1.0 - smoothstep(r - 0.5, r + 0.5, length(g1));
+      float dotA = clamp(max(d0 * 0.45, d1 * (0.45 + 0.40 * f)), 0.0, 1.0);
+      vec3 bg = vec3(0.055, 0.059, 0.071);
+      vec3 dotC = vec3(0.145, 0.155, 0.185);
+      o = vec4(mix(bg, dotC, dotA), 1.0);
+    }`);
+
   const nodeProg = program(LAYOUT + `
     layout(location=0) in vec2 a_pos; layout(location=1) in vec4 a_color;
     layout(location=2) in float a_deg; layout(location=3) in float a_comm;
     uniform float u_pscale, u_filter, u_minDeg, u_nodeSize;
-    out vec3 v_color; out float v_hub;
+    out vec3 v_color;
     void main() {
       if ((u_filter >= 0.0 && a_comm != u_filter) || a_deg < u_minDeg) { ${HIDE} gl_PointSize = 0.0; return; }
       vec4 clip = project(transformPos(a_pos, a_comm));
       if (abs(clip.x) > 1.06 || abs(clip.y) > 1.06) { ${HIDE} gl_PointSize = 0.0; return; }
       gl_Position = clip;
-      gl_PointSize = u_nodeSize * (1.5 + 4.5 * clamp(log(1.0 + a_deg) / 7.0, 0.0, 1.0)) * u_pscale;
+      gl_PointSize = u_nodeSize * (1.4 + 4.2 * clamp(log(1.0 + a_deg) / 7.2, 0.0, 1.0)) * u_pscale;
       v_color = a_color.rgb;
-      v_hub = a_deg > 500.0 ? 1.0 : 0.0;
     }`, `
-    in vec3 v_color; in float v_hub; uniform float u_dim; out vec4 o;
+    in vec3 v_color; uniform float u_dim; out vec4 o;
     void main() {
       float r = length(gl_PointCoord - 0.5) * 2.0;
       if (r > 1.0) discard;
-      vec3 c = mix(v_color, vec3(1.0), 0.35 * (1.0 - r)) * (1.0 + 0.25 * v_hub);
-      o = vec4(c, (1.0 - smoothstep(0.5, 1.0, r)) * mix(0.9, 0.08, u_dim));
+      vec3 dimCol = mix(vec3(0.15, 0.16, 0.19), v_color, 0.28);
+      vec3 c = mix(v_color, dimCol, u_dim);
+      float alpha = (1.0 - smoothstep(0.82, 1.0, r)) * mix(0.94, 0.12, u_dim);
+      o = vec4(c, alpha);
     }`);
 
   const edgeProg = program(LAYOUT + `
@@ -70,14 +97,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     out vec3 v_color; out float v_alpha;
     void main() {
       float fade = 1.0 / (1.0 + pow(a_meta.y * 2.2, 1.4));
-      float a = min(0.45, u_alpha * fade * clamp(pow(u_zoom, 0.25), 1.0, 2.0));
-      if ((u_filter >= 0.0 && a_comm.x != u_filter && a_comm.y != u_filter) || a_meta.x < u_minDeg || a < 0.0025) { ${HIDE} return; }
+      float a = min(0.36, u_alpha * fade * clamp(pow(u_zoom, 0.25), 1.0, 1.9));
+      if ((u_filter >= 0.0 && a_comm.x != u_filter && a_comm.y != u_filter) || a_meta.x < u_minDeg || a < 0.002) { ${HIDE} return; }
       gl_Position = project(transformPos(a_pos, a_comm.x));
-      v_color = a_color.rgb;
+      v_color = mix(vec3(0.32, 0.35, 0.42), a_color.rgb, 0.80);
       v_alpha = a;
     }`, `
     in vec3 v_color; in float v_alpha; out vec4 o;
-    void main() { o = vec4(v_color * 0.72, v_alpha); }`);
+    void main() { o = vec4(v_color, v_alpha); }`);
 
   // mode 0: linha | 1: nó destacado com contorno | 2: anel de centro/seleção
   const hlProg = program(`
@@ -95,15 +122,14 @@ document.addEventListener('DOMContentLoaded', async () => {
       float d = length(gl_PointCoord - 0.5) * 2.0;
       if (d > 1.0) discard;
       if (u_mode < 1.5) {
-        vec3 fill = mix(u_color.rgb, vec3(1.0), 0.42 * max(0.0, 1.0 - d / 0.72));
-        vec3 rgb = mix(fill, vec3(0.02, 0.03, 0.06), smoothstep(0.66, 0.80, d));
+        vec3 rgb = mix(u_color.rgb, vec3(0.055, 0.059, 0.071), smoothstep(0.70, 0.84, d));
         o = vec4(rgb, (1.0 - smoothstep(0.88, 1.0, d)) * u_color.a);
         return;
       }
-      float ring = smoothstep(0.96, 0.85, d) - smoothstep(0.68, 0.58, d);
-      float core = smoothstep(0.32, 0.14, d);
-      float backing = (smoothstep(1.0, 0.88, d) - smoothstep(0.62, 0.50, d)) * 0.85;
-      vec3 col = mix(vec3(0.02, 0.03, 0.06), u_color.rgb, clamp((ring + core) * 1.15, 0.0, 1.0));
+      float ring = smoothstep(0.95, 0.84, d) - smoothstep(0.68, 0.58, d);
+      float core = smoothstep(0.28, 0.14, d);
+      float backing = (smoothstep(1.0, 0.88, d) - smoothstep(0.62, 0.50, d)) * 0.80;
+      vec3 col = mix(vec3(0.055, 0.059, 0.071), u_color.rgb, clamp(ring + core, 0.0, 1.0));
       o = vec4(col, max(max(ring, core), backing) * u_color.a);
     }`);
 
@@ -122,7 +148,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const vao = () => { const v = gl.createVertexArray(); gl.bindVertexArray(v); return v; };
 
   // --- Estado ---
-  let minDeg = 0, nodeSize = 1, edgeAlpha = 0.07;
+  let minDeg = 0, nodeSize = 1, edgeAlpha = 0.06;
   let filterComm = -1, sel = -1, hov = -1, showEdges = true, showLabels = true;
   let selTitle = '';
   // Destaque atual (vizinhança, caminho ou Modo Rede): { layers, centers, labels } -> ver uploadHL()
@@ -157,9 +183,17 @@ document.addEventListener('DOMContentLoaded', async () => {
     dirty = labelsDirty = true;
   };
 
+  const closePopovers = () => {
+    $('controlsPanel').classList.add('hidden');
+    $('commPanel').classList.add('hidden');
+    $('btnToggleControls').classList.remove('active');
+    $('btnToggleComms').classList.remove('active');
+  };
+
   let drag = false, moved = false, lx = 0, ly = 0;
   let pendingHov = null, hovRaf = 0;
   canvas.onpointerdown = e => {
+    closePopovers();
     drag = true; moved = false; lx = e.clientX; ly = e.clientY; target = null;
     tooltip.classList.add('hidden');
     canvas.setPointerCapture(e.pointerId);
@@ -171,7 +205,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     canvas.style.cursor = hov >= 0 ? 'pointer' : 'grab';
     if (wasMoved) dirty = true;
   };
-  canvas.onpointerleave = () => { pendingHov = null; tooltip.classList.add('hidden'); };
+  canvas.onpointerleave = () => {
+    pendingHov = null;
+    tooltip.classList.add('hidden');
+    if (hov >= 0) { hov = -1; hovEdgeCount = 0; dirty = labelsDirty = true; }
+  };
   canvas.onpointermove = e => {
     if (drag) {
       if (Math.abs(e.clientX - lx) + Math.abs(e.clientY - ly) > 2) moved = true;
@@ -353,7 +391,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
   const commTitle = c => commNames[c] !== undefined ? commNames[c] : (hubOf[c] >= 0 ? (commNames[c] = titleOf(hubOf[c])) : '');
 
-  // Cores RGBA8 alinhadas em 32 bits (evita cópias shadow RGB8 no driver GPU)
+  // Paleta semântica dessaturada e harmônica (alinhada em 32 bits RGBA8)
   const hueIdx = new Uint32Array(C);
   for (let c = 0; c < C; c++) hueIdx[c] = commsBySize.length + c;
   commsBySize.forEach((c, r) => hueIdx[c] = r);
@@ -362,9 +400,17 @@ document.addEventListener('DOMContentLoaded', async () => {
     const f = n => { const k = (n + h / 30) % 12; return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); };
     return [f(0), f(8), f(4)].map(v => Math.round(v * 255));
   };
+  const TOP_PALETTE = [
+    [102, 138, 238], [68, 194, 146], [234, 162, 74], [204, 114, 214], [66, 184, 222],
+    [228, 98, 118], [148, 200, 84], [146, 122, 236], [234, 194, 72], [64, 198, 194],
+    [224, 118, 166], [96, 192, 114], [170, 142, 234], [228, 132, 92], [86, 164, 232],
+    [194, 194, 82], [186, 118, 202], [78, 204, 168], [226, 122, 136], [116, 152, 224],
+  ];
   const palette = new Uint8Array(C * 4);
   for (let c = 0; c < C; c++) {
-    const [r, gr, b] = hsl((hueIdx[c] * 137.508) % 360, 0.85, 0.62);
+    const [r, gr, b] = hueIdx[c] < TOP_PALETTE.length
+      ? TOP_PALETTE[hueIdx[c]]
+      : hsl((hueIdx[c] * 137.508) % 360, 0.64, 0.60);
     palette[c * 4] = r; palette[c * 4 + 1] = gr; palette[c * 4 + 2] = b; palette[c * 4 + 3] = 255;
   }
   const rgb = c => `rgb(${palette[c * 4]},${palette[c * 4 + 1]},${palette[c * 4 + 2]})`;
@@ -511,9 +557,14 @@ document.addEventListener('DOMContentLoaded', async () => {
   buf(2, byRank(deg, 1), 1); buf(3, byRank(new Float32Array(comm), 1), 1);
   const edgeVao = vao();
   buf(0, ev, 2); buf(1, ec, 4, gl.UNSIGNED_BYTE, true); buf(2, em, 2); buf(3, ed, 2);
+  const gridVao = vao();
   const hlPtVao = vao(), hlPtBuf = buf(0, new Float32Array(2), 2, gl.FLOAT, false, gl.DYNAMIC_DRAW);
   const hlPtScaleBuf = buf(1, new Float32Array(1), 1, gl.FLOAT, false, gl.DYNAMIC_DRAW);
   const hlLnVao = vao(), hlLnBuf = buf(0, new Float32Array(2), 2, gl.FLOAT, false, gl.DYNAMIC_DRAW);
+  const MAX_HOV_EDGES = 72;
+  const hovEdgePts = new Float32Array(MAX_HOV_EDGES * 4);
+  const hovEdgeVao = vao(), hovEdgeBuf = buf(0, hovEdgePts, 2, gl.FLOAT, false, gl.DYNAMIC_DRAW);
+  let hovEdgeCount = 0;
   const hovVao = vao(), hovBuf = buf(0, new Float32Array(2), 2, gl.FLOAT, false, gl.DYNAMIC_DRAW);
   const selVao = vao(), selBuf = buf(0, new Float32Array(2), 2, gl.FLOAT, false, gl.DYNAMIC_DRAW);
   gl.enable(gl.BLEND);
@@ -523,10 +574,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('commCount').innerText = C.toLocaleString();
   const setStatus = () => statusEl.innerText = pathHL ? pathHL.status
     : (netMode && netHL) ? netHL.status
-    : sel >= 0 ? 'Selecionado: ' + selTitle
-    : filterComm >= 0 ? 'Comunidade: ' + commTitle(filterComm)
-    : netMode ? 'Modo Rede: selecione ou busque um artigo'
-    : (edgeVerts / 2).toLocaleString() + ' arestas estruturais';
+    : sel >= 0 ? selTitle
+    : filterComm >= 0 ? 'Grupo: ' + commTitle(filterComm)
+    : netMode ? 'Modo Rede ativo'
+    : (edgeVerts / 2).toLocaleString() + ' arestas base';
   setStatus();
 
   // --- Renderização ---
@@ -541,19 +592,26 @@ document.addEventListener('DOMContentLoaded', async () => {
   let spread = 1, grav = 0;
 
   function render() {
-    const md = minDeg, dc = drawCount(), dim = hl ? 1 : 0;
+    const md = minDeg, dc = drawCount();
+    const hovDim = !hl && hov >= 0 && hovEdgeCount > 0;
+    const dim = hl ? 1 : (hovDim ? 0.32 : 0);
     const ps = Math.min(3.5, Math.sqrt(cam.zoom)) * dpr;
     const hlPs = Math.min(2.6, Math.pow(cam.zoom, 0.38)) * dpr;
     gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.clearColor(0.024, 0.035, 0.067, 1);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    $('zoomReadout').textContent = (cam.zoom >= 10 ? cam.zoom.toFixed(0) : cam.zoom.toFixed(1)) + 'x';
+
+    gl.disable(gl.BLEND);
+    use(gridProg, gridVao);
+    u(gridProg, 'u_dpr', dpr);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.enable(gl.BLEND);
 
     if (showEdges && !hideBg()) {
       use(edgeProg, edgeVao);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       u(edgeProg, 'u_filter', filterComm);
       u(edgeProg, 'u_minDeg', md);
-      u(edgeProg, 'u_alpha', dim ? Math.min(0.015, edgeAlpha * 0.25) : edgeAlpha);
+      u(edgeProg, 'u_alpha', hl ? Math.min(0.012, edgeAlpha * 0.25) : (hovDim ? edgeAlpha * 0.45 : edgeAlpha));
       u(edgeProg, 'u_zoom', cam.zoom);
       u(edgeProg, 'u_spread', spread);
       u(edgeProg, 'u_gravScale', 1 - grav);
@@ -572,6 +630,15 @@ document.addEventListener('DOMContentLoaded', async () => {
       u(nodeProg, 'u_spread', spread);
       u(nodeProg, 'u_gravScale', 1 - grav);
       gl.drawArrays(gl.POINTS, 0, dc);
+    }
+
+    if (hovDim) {
+      use(hlProg, hovEdgeVao);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      u(hlProg, 'u_off', 0, 0);
+      u(hlProg, 'u_mode', 0);
+      u(hlProg, 'u_color', 0.90, 0.92, 0.97, 0.38);
+      gl.drawArrays(gl.LINES, 0, hovEdgeCount);
     }
 
     if (hl && hlRanges) {
@@ -599,13 +666,13 @@ document.addEventListener('DOMContentLoaded', async () => {
         const R = hlRanges[k];
         if (!R.ptCount) return;
         const pa = L.ptAlpha !== undefined ? L.ptAlpha : 1.0;
-        u(hlProg, 'u_size', (nodeSize * 6.2 + 5.5) * L.size * hlPs);
+        u(hlProg, 'u_size', (nodeSize * 6.0 + 5.0) * L.size * hlPs);
         u(hlProg, 'u_color', L.color[0], L.color[1], L.color[2], pa);
         gl.drawArrays(gl.POINTS, R.ptStart, R.ptCount);
       });
       u(hlProg, 'u_mode', 2);
-      u(hlProg, 'u_size', (nodeSize * 7.2 + 16) * hlPs);
-      u(hlProg, 'u_color', 1, 1, 1, 1);
+      u(hlProg, 'u_size', (nodeSize * 6.8 + 15) * hlPs);
+      u(hlProg, 'u_color', 0.93, 0.94, 0.97, 0.95);
       gl.drawArrays(gl.POINTS, 0, hl.centers.length);
     }
 
@@ -614,8 +681,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       u(hlProg, 'u_off', 0, 0);
       u(hlProg, 'u_mode', 2);
-      u(hlProg, 'u_size', (nodeSize * 6.5 + 18) * hlPs);
-      u(hlProg, 'u_color', 0.22, 0.74, 0.97, 0.98);
+      u(hlProg, 'u_size', (nodeSize * 6.2 + 17) * hlPs);
+      u(hlProg, 'u_color', 0.93, 0.94, 0.97, 0.96);
       gl.drawArrays(gl.POINTS, 0, 1);
     }
 
@@ -623,8 +690,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       use(hlProg, hovVao);
       u(hlProg, 'u_off', 0, 0);
       u(hlProg, 'u_mode', 2);
-      u(hlProg, 'u_size', 20 * dpr * Math.min(2, Math.sqrt(cam.zoom)));
-      u(hlProg, 'u_color', 1, 1, 1, 0.85);
+      u(hlProg, 'u_size', 18 * dpr * Math.min(2, Math.sqrt(cam.zoom)));
+      u(hlProg, 'u_color', 0.92, 0.93, 0.96, 0.85);
       gl.drawArrays(gl.POINTS, 0, 1);
     }
   }
@@ -642,7 +709,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const put = (t, wx, wy, size, fill, a = 1, bold = false) => {
       const x = wx * s + tx, y = wy * s + ty;
       if (x < 0 || y < 0 || x > W || y > H) return;
-      const font = `${bold ? '600 ' : ''}${size * dpr}px -apple-system, "Segoe UI", Roboto, sans-serif`;
+      const font = `${bold ? '600 ' : ''}${size * dpr}px 'Inter', -apple-system, BlinkMacSystemFont, sans-serif`;
       if (font !== curFont) { ctx.font = font; curFont = font; }
       const cKey = `${bold ? 1 : 0}:${size}:${t}`;
       let bw = textWidthCache.get(cKey);
@@ -656,20 +723,24 @@ document.addEventListener('DOMContentLoaded', async () => {
       placed.push([x, y, bw, bh]);
       ctx.globalAlpha = a;
       ctx.lineWidth = 3 * dpr;
-      ctx.strokeStyle = 'rgba(6,9,17,0.85)';
+      ctx.strokeStyle = 'rgba(14, 15, 18, 0.88)';
       ctx.strokeText(t, x, y);
       ctx.fillStyle = fill;
       ctx.fillText(t, x, y);
     };
 
     if (hl) {
-      hl.centers.forEach((i, k) => put(hl.centerTitles[k], nodeX(i), nodeY(i) - 16 * dpr / s, 14, '#fff', 1, true));
+      hl.centers.forEach((i, k) => put(hl.centerTitles[k], nodeX(i), nodeY(i) - 16 * dpr / s, 13.5, '#eceef2', 1, true));
       let hlPlaced = 0;
       for (const [i, t] of hl.labels) {
         const before = placed.length;
-        put(t, nodeX(i), nodeY(i) - 12 * dpr / s, 12, '#fde68a', 1);
+        put(t, nodeX(i), nodeY(i) - 12 * dpr / s, 11.5, '#d4d7e0', 0.95);
         if (placed.length > before && ++hlPlaced >= 85) break;
       }
+    }
+
+    if (hov >= 0 && hov !== sel && (!hl || !hl.centers.includes(hov))) {
+      put(cachedTitleOf(hov), nodeX(hov), nodeY(hov) - 14 * dpr / s, 12, '#eceef2', 1, true);
     }
 
     if (hideBg()) { ctx.globalAlpha = 1; return; }
@@ -739,7 +810,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           if (wx < vx0 || wx > vx1 || wy < vy0 || wy > vy1) continue;
           const before = placed.length;
           const major = deg[i] >= 2500;
-          put(cachedTitleOf(i), wx, wy - yOff, major ? 12.5 : 12, '#e2e8f0', 0.9, major);
+          put(cachedTitleOf(i), wx, wy - yOff, major ? 12.5 : 12, '#c8ccd6', 0.88, major);
           if (placed.length > before) artPlaced++;
         }
       } else {
@@ -765,7 +836,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           const i = cand[k];
           const before = placed.length;
           const major = deg[i] >= 2500;
-          put(cachedTitleOf(i), liveX(i), liveY(i) - yOff, major ? 12.5 : 12, '#e2e8f0', 0.92, major);
+          put(cachedTitleOf(i), liveX(i), liveY(i) - yOff, major ? 12.5 : 12, '#c8ccd6', 0.90, major);
           if (placed.length > before) artPlaced++;
         }
       }
@@ -825,6 +896,33 @@ document.addEventListener('DOMContentLoaded', async () => {
     return hit;
   }
 
+  function updateHoverEdges(h) {
+    if (h < 0 || hl) { hovEdgeCount = 0; return; }
+    const hx = nodeX(h), hy = nodeY(h), dc = drawCount(), md = minDeg;
+    let cnt = 0;
+    for (let k = g.outOff[h], e = g.outOff[h + 1]; k < e && cnt < MAX_HOV_EDGES; k++) {
+      const v = g.outAdj[k];
+      if (v === h || rankOf[v] >= dc || deg[v] < md) continue;
+      const o = cnt * 4;
+      hovEdgePts[o] = hx; hovEdgePts[o + 1] = hy;
+      hovEdgePts[o + 2] = nodeX(v); hovEdgePts[o + 3] = nodeY(v);
+      cnt++;
+    }
+    for (let k = g.inOff[h], e = g.inOff[h + 1]; k < e && cnt < MAX_HOV_EDGES; k++) {
+      const v = g.inAdj[k];
+      if (v === h || rankOf[v] >= dc || deg[v] < md) continue;
+      const o = cnt * 4;
+      hovEdgePts[o] = nodeX(v); hovEdgePts[o + 1] = nodeY(v);
+      hovEdgePts[o + 2] = hx; hovEdgePts[o + 3] = hy;
+      cnt++;
+    }
+    hovEdgeCount = cnt * 2;
+    if (hovEdgeCount > 0) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, hovEdgeBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, hovEdgePts.subarray(0, hovEdgeCount * 2));
+    }
+  }
+
   function hover(e) {
     const h = nearest(e.clientX * dpr, e.clientY * dpr);
     if (h !== hov) {
@@ -834,11 +932,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         gl.bindBuffer(gl.ARRAY_BUFFER, hovBuf);
         gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([nodeX(h), nodeY(h)]), gl.DYNAMIC_DRAW);
       }
-      dirty = true;
+      updateHoverEdges(h);
+      dirty = labelsDirty = true;
     }
     if (h < 0) return tooltip.classList.add('hidden');
-    tooltip.innerHTML = `<b>${esc(titleOf(h))}</b><br><span style="color:#94a3b8">Grau ${deg[h]} · ` +
-      `<span style="color:${rgb(comm[h])}">●</span> ${esc(commTitle(comm[h]))}</span>`;
+    tooltip.innerHTML = `<div class="ttTitle">${esc(titleOf(h))}</div>` +
+      `<div class="ttMeta"><span class="dot" style="background:${rgb(comm[h])}"></span>` +
+      `<span>${esc(commTitle(comm[h]))}</span><span>·</span>` +
+      `<span class="monoMeta">${deg[h].toLocaleString()}</span></div>`;
     tooltip.style.left = '0px';
     tooltip.style.top = '0px';
     tooltip.classList.remove('hidden');
@@ -880,8 +981,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   // --- Destaques (vizinhança / caminho) ---
   // hl = { layers: [{ color: [r,g,b,a], lineAlpha, ptAlpha, size, thick, pairs: [a,b,...], pts: [i,...] }],
   //        centers: [i], centerTitles: [], labels: [[i, titulo]], fit: [i], status }
-  const LEVEL_COLORS = [[0.98, 0.75, 0.25], [0.30, 0.85, 0.50], [0.22, 0.74, 0.97], [0.65, 0.55, 0.98], [0.96, 0.45, 0.70]];
-  const PATH_COLOR = [0.96, 0.45, 0.71, 0.95];
+  const LEVEL_COLORS = [[0.95, 0.72, 0.28], [0.28, 0.80, 0.56], [0.38, 0.64, 0.98], [0.66, 0.50, 0.94], [0.92, 0.44, 0.66]];
+  const PATH_COLOR = [0.46, 0.56, 0.98, 0.95];
   const cssColor = c => `rgb(${c.slice(0, 3).map(v => Math.round(v * 255))})`;
 
   function updateSelBuf() {
@@ -944,6 +1045,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   function refreshHL() {
     hl = pathHL || (netMode ? netHL : hoodHL);
+    if (hl) hovEdgeCount = 0;
     uploadHL();
     setStatus();
     dirty = labelsDirty = true;
@@ -972,14 +1074,14 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   function fillNeighborsList(level1) {
     const shown = level1.slice(0, 24);
-    $('infoNeighbors').textContent = `${shown.length} de ${level1.length.toLocaleString()}`;
+    $('infoNeighbors').textContent = `${shown.length} / ${level1.length.toLocaleString()}`;
     const nl = $('neighborsList');
     nl.innerHTML = '';
     for (const ni of shown) {
       const chip = document.createElement('span');
       chip.className = 'neighborChip';
       chip.textContent = titleOf(ni);
-      chip.style.borderColor = rgb(comm[ni]);
+      chip.style.setProperty('--c', rgb(comm[ni]));
       chip.onclick = () => {
         if (netMode) {
           if (!netNodeSet.has(ni)) { netSources.set(ni, 1); computeNet(); }
@@ -1003,9 +1105,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!keepPath) pathHL = null;
     updateSelBuf();
     $('infoTitle').textContent = selTitle;
-    $('infoDeg').textContent = `Grau ${deg[i]} (↗${GraphAlgos.outDegree(g, i)} ↙${GraphAlgos.inDegree(g, i)})`;
+    $('infoDeg').textContent = `${deg[i].toLocaleString()} (↑${GraphAlgos.outDegree(g, i)} ↓${GraphAlgos.inDegree(g, i)})`;
     $('infoComm').textContent = commTitle(comm[i]);
-    $('infoComm').style.borderColor = rgb(comm[i]);
+    $('infoCommDot').style.background = rgb(comm[i]);
     $('wikiLink').href = 'https://pt.wikipedia.org/wiki/' + encodeURIComponent(selTitle.replace(/ /g, '_'));
     infoPanel.classList.remove('hidden');
   }
@@ -1059,12 +1161,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       const el = document.createElement('div');
       el.className = 'levelRow';
       el.innerHTML = `<span class="dot" style="background:${cssColor(LEVEL_COLORS[row.d - 1])}"></span><span>Nível ${row.d}</span>` +
-        `<span class="cnt">${row.total.toLocaleString()}${row.shown < row.total ? ` (${row.shown.toLocaleString()} desenhados)` : ''}</span>`;
+        `<span class="cnt">${row.total.toLocaleString()}${row.shown < row.total ? ` (${row.shown.toLocaleString()})` : ''}</span>`;
       list.appendChild(el);
     }
-    if (!rows.length) list.innerHTML = '<div class="hint">Nenhum link nessa direção.</div>';
+    if (!rows.length) list.innerHTML = '<div class="monoMeta">Sem conexões nessa direção.</div>';
     const total = r.order.length - 1;
-    $('fitHood').textContent = `Enquadrar vizinhança (${total.toLocaleString()} artigos)`;
+    $('fitHood').textContent = `Enquadrar (${total.toLocaleString()})`;
 
     fillNeighborsList(level1);
     refreshHL();
@@ -1126,7 +1228,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       GraphAlgos.syncNetLayout(netSim, null);
       netHL = null;
       netNodeSet = new Set();
-      $('netSummary').textContent = 'Nenhum artigo na rede. Clique em um nó ou use a busca acima.';
+      $('netSummary').textContent = 'Selecione um nó ou busque um artigo.';
       $('netSourcesList').innerHTML = '';
       return refreshHL();
     }
@@ -1186,12 +1288,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       centerTitles,
       labels,
       fit: r.nodes,
-      status: `Rede: ${r.nodes.length.toLocaleString()} artigos · ${centers.length} expandido${centers.length > 1 ? 's' : ''}`
+      status: `Rede: ${r.nodes.length.toLocaleString()} nós · ${centers.length} raiz${centers.length > 1 ? 'es' : ''}`
     };
     applyNetEdgeAlpha();
 
-    $('netSummary').textContent = `${r.nodes.length.toLocaleString()} artigos · ${totalEdges.toLocaleString()} arestas` +
-      (r.truncated ? ' (limitado pelo máx. por nível)' : '');
+    $('netSummary').textContent = `${r.nodes.length.toLocaleString()} nós · ${totalEdges.toLocaleString()} arestas` +
+      (r.truncated ? ' (truncado)' : '');
 
     const listEl = $('netSourcesList');
     listEl.innerHTML = '';
@@ -1207,15 +1309,15 @@ document.addEventListener('DOMContentLoaded', async () => {
       name.title = name.textContent;
       name.onclick = () => { selectNodeInNet(src); flyTo(nodeX(src), nodeY(src), Math.max(cam.zoom, 4)); };
       const badge = document.createElement('span');
-      badge.className = 'badge';
-      badge.textContent = `prof. ${depth}`;
+      badge.className = 'netBadge';
+      badge.textContent = `p${depth}`;
       const btnPlus = document.createElement('button');
       btnPlus.textContent = '+1';
-      btnPlus.title = 'Expandir mais 1 nível a partir deste artigo';
+      btnPlus.title = 'Expandir +1 nível';
       btnPlus.onclick = () => { expandNetNode(src, false); selectNodeInNet(src); };
       const btnDel = document.createElement('button');
-      btnDel.textContent = '✕';
-      btnDel.title = 'Remover esta expansão da rede';
+      btnDel.textContent = '×';
+      btnDel.title = 'Remover da rede';
       btnDel.onclick = () => {
         netSources.delete(src);
         computeNet();
@@ -1391,8 +1493,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (!full) {
         const more = document.createElement('div');
         more.className = 'searchItem';
-        more.style.color = '#7dd3fc';
-        more.textContent = 'Buscar em todos os artigos (inclui os pouco conectados)';
+        more.style.color = 'var(--accent)';
+        more.textContent = 'Buscar em todos os artigos';
         more.onclick = e => {
           e.stopPropagation();
           more.textContent = 'Buscando...';
@@ -1483,7 +1585,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   $('pathGo').onclick = () => {
     if (pathFrom < 0 || pathTo < 0) {
-      pathResult.innerHTML = '<div class="warn">Escolha origem e destino na lista de sugestões.</div>';
+      pathResult.innerHTML = '<div class="warn">Selecione origem e destino.</div>';
       return;
     }
     pathResult.textContent = 'Calculando...';
@@ -1492,11 +1594,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       const t0 = performance.now();
       const r = GraphAlgos.shortestPath(g, pathFrom, pathTo, directed);
       const ms = Math.round(performance.now() - t0);
-      const info = `${r.visited.toLocaleString()} artigos explorados em ${ms} ms`;
+      const info = `${r.visited.toLocaleString()} nós · ${ms} ms`;
       if (!r.path) {
         pathHL = null;
-        pathResult.innerHTML = `<div class="summary warn">Não há caminho ${directed ? 'seguindo o sentido dos links' : 'entre esses artigos'}.` +
-          `${directed ? ' Tente "Ignorar o sentido".' : ''}</div><div class="hint">${info}</div>`;
+        pathResult.innerHTML = `<div class="summary warn">Sem rota ${directed ? 'direcionada' : 'entre os nós'}.` +
+          `${directed ? ' Tente Não direcionado.' : ''}</div><div class="monoMeta">${info}</div>`;
         return refreshHL();
       }
       const p = r.path;
@@ -1509,16 +1611,16 @@ document.addEventListener('DOMContentLoaded', async () => {
         centerTitles: [titleOf(p[0]), titleOf(p[p.length - 1])],
         labels: inner.map(v => [v, titleOf(v)]),
         fit: p,
-        status: `Caminho: ${r.length} link${r.length === 1 ? '' : 's'}`,
+        status: `Rota: ${r.length} salto${r.length === 1 ? '' : 's'}`,
       };
-      pathResult.innerHTML = `<div class="summary">${r.length === 0 ? 'Origem e destino são o mesmo artigo.' :
-        `Menor caminho: <b>${r.length}</b> link${r.length === 1 ? '' : 's'}`}<div class="hint">${info}</div></div>`;
+      pathResult.innerHTML = `<div class="summary">${r.length === 0 ? 'Origem e destino idênticos.' :
+        `<b>${r.length}</b> salto${r.length === 1 ? '' : 's'}`}<div class="monoMeta">${info}</div></div>`;
       p.forEach((v, k) => {
         if (k) {
           const f = GraphAlgos.hasEdge(g, p[k - 1], v), b = GraphAlgos.hasEdge(g, v, p[k - 1]);
           const a = document.createElement('div');
           a.className = 'pathArrow';
-          a.textContent = f && b ? '↕ (links nos dois sentidos)' : f ? '↓ linka para' : '↑ é linkado por';
+          a.textContent = f && b ? '↕ bidirecional' : f ? '↓ saída' : '↑ entrada';
           pathResult.appendChild(a);
         }
         const step = document.createElement('div');
@@ -1526,7 +1628,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const chip = document.createElement('span');
         chip.className = 'neighborChip';
         chip.textContent = titleOf(v);
-        chip.style.borderColor = rgb(comm[v]);
+        chip.style.setProperty('--c', rgb(comm[v]));
         chip.onclick = () => { selectNodeInPath(v); flyTo(pos[v * 2], pos[v * 2 + 1], Math.max(cam.zoom, 10)); };
         step.appendChild(chip);
         pathResult.appendChild(step);
@@ -1538,6 +1640,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   addEventListener('keydown', e => {
     if (e.key === 'Escape') {
+      closePopovers();
       if (netMode) { netSources.clear(); setNetMode(false); }
       pathPanel.classList.add('hidden');
       $('btnPath').classList.remove('active');
@@ -1545,6 +1648,29 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     else if (e.key === '/' && !/INPUT|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); searchInput.focus(); }
   });
+
+  // Popovers de Vista e Grupos
+  const togglePopover = (btn, panel, otherBtn, otherPanel) => {
+    const opening = panel.classList.contains('hidden');
+    otherPanel.classList.add('hidden');
+    otherBtn.classList.remove('active');
+    panel.classList.toggle('hidden', !opening);
+    btn.classList.toggle('active', opening);
+  };
+  $('btnToggleControls').onclick = e => {
+    e.stopPropagation();
+    togglePopover($('btnToggleControls'), $('controlsPanel'), $('btnToggleComms'), $('commPanel'));
+  };
+  $('btnToggleComms').onclick = e => {
+    e.stopPropagation();
+    togglePopover($('btnToggleComms'), $('commPanel'), $('btnToggleControls'), $('controlsPanel'));
+  };
+  document.addEventListener('click', e => {
+    if (!$('topLeftHud').contains(e.target)) closePopovers();
+  });
+
+  $('btnZoomIn').onclick = () => { target = null; zoomAt(canvas.width / 2, canvas.height / 2, 1.45); };
+  $('btnZoomOut').onclick = () => { target = null; zoomAt(canvas.width / 2, canvas.height / 2, 1 / 1.45); };
 
   // --- Espalhamento / gravidade ao vivo na GPU (oninput) + sync CPU ao soltar (onchange) ---
   function updateLiveLayout() {
@@ -1564,6 +1690,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     updateLiveLayout();
     buildGrid();
     hov = -1;
+    hovEdgeCount = 0;
     updateSelBuf();
     uploadHL();
   }
@@ -1588,7 +1715,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const showTopN = () => $('valTopN').textContent = topN >= N ? 'todos' : topN.toLocaleString();
   $('sliderTopN').value = Math.round(1000 * Math.log(topN / 1000) / Math.log(N / 1000));
   showTopN();
-  $('sliderTopN').oninput = e => { topN = topNFromSlider(+e.target.value); showTopN(); hov = -1; dirty = labelsDirty = true; };
+  $('sliderTopN').oninput = e => { topN = topNFromSlider(+e.target.value); showTopN(); hov = -1; hovEdgeCount = 0; dirty = labelsDirty = true; };
   $('chkEdges').onchange = e => { showEdges = e.target.checked; dirty = true; };
   $('chkLabels').onchange = e => { showLabels = e.target.checked; labelsDirty = true; };
 
@@ -1637,6 +1764,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     clearSelection();
     for (const [k, row] of rows) row.classList.toggle('active', k === c);
     $('clearFilter').classList.toggle('active', c === -1);
+    $('btnToggleComms').classList.toggle('has-filter', c >= 0);
     if (c >= 0) focusCommunity(c);
     setStatus();
     dirty = labelsDirty = true;

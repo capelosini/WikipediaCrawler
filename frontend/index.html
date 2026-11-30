@@ -4,209 +4,281 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Wikipedia Graph Explorer</title>
-  <link rel="stylesheet" href="style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
   <canvas id="graphCanvas"></canvas>
   <canvas id="labelCanvas"></canvas>
 
   <div id="uiOverlay">
-    <!-- Barra Superior: Busca e Ações -->
-    <header id="topBar">
-      <div id="searchContainer">
-        <input id="searchInput" type="text" placeholder="🔍 Buscar artigo (ex: Brasil, Física, História)..." autocomplete="off">
-        <div id="searchResults" class="hidden"></div>
-      </div>
-      <div id="quickActions">
-        <button id="btnRandom" title="Saltar para artigo aleatório">🎲 Aleatório</button>
-        <button id="btnNet" title="Modo Rede: selecione um nó e expanda com duplo clique">🕸️ Rede</button>
-        <button id="btnPath" title="Menor caminho entre dois artigos">🧭 Caminho</button>
-        <button id="btnReset" title="Centralizar e ajustar vista">⟲ Ajustar Vista</button>
-      </div>
-    </header>
-
-    <!-- Barra Lateral Esquerda -->
-    <aside id="leftSidebar">
-      <!-- Painel de Estatísticas -->
-      <section id="statsPanel" class="card">
-        <h2>Wikipedia Graph Engine</h2>
-        <div class="statsGrid">
-          <div><label>Nós</label><span id="nodeCount">0</span></div>
-          <div><label>Arestas</label><span id="edgeCount">0</span></div>
-          <div><label>Comunidades</label><span id="commCount">0</span></div>
+    <!-- Ilha Superior Esquerda: Busca + Popovers de Vista e Grupos -->
+    <div id="topLeftHud" class="hudAnchor">
+      <div class="hudBar">
+        <div id="searchContainer">
+          <svg class="ico searchIco" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+          </svg>
+          <input id="searchInput" type="text" placeholder="Buscar artigo..." autocomplete="off">
+          <kbd>/</kbd>
+          <div id="searchResults" class="dropdownMenu hidden"></div>
         </div>
-        <p id="status">Carregando binários...</p>
-        <p class="hint">Arraste · scroll zoom · duplo clique aproxima · <kbd>/</kbd> busca · <kbd>Esc</kbd> limpa</p>
-      </section>
+        <span class="hudDivider"></span>
+        <button id="btnToggleControls" class="hudBtn" type="button" title="Ajustes de visualização">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/>
+            <line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/>
+            <line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/>
+            <line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>
+          </svg>
+          <span>Vista</span>
+        </button>
+        <button id="btnToggleComms" class="hudBtn" type="button" title="Filtrar por comunidade">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/>
+            <path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>
+          </svg>
+          <span>Grupos</span>
+          <span class="filterDot"></span>
+        </button>
+      </div>
 
-      <!-- Painel de Controles de Visualização -->
-      <section id="controlsPanel" class="card">
-        <h3>Ajustes de Visualização</h3>
+      <!-- Popover: Controles de Vista -->
+      <section id="controlsPanel" class="popoverPanel hidden">
+        <div class="panelHeader">
+          <h3>Vista</h3>
+        </div>
         <div class="controlRow">
-          <label>Espalhamento: <b id="valSpread">1.0x</b></label>
+          <label><span>Dispersão</span><b id="valSpread">1.0x</b></label>
           <input id="sliderSpread" type="range" min="1" max="4" value="1" step="0.1">
         </div>
         <div class="controlRow">
-          <label>Gravidade interna: <b id="valGrav">0%</b></label>
+          <label><span>Coesão</span><b id="valGrav">0%</b></label>
           <input id="sliderGrav" type="range" min="0" max="0.85" value="0" step="0.05">
         </div>
-        <div class="controlRow" title="Desenha só os N artigos de maior grau (e as arestas entre eles). Menor = mais leve.">
-          <label>Máx. nós (top N por grau): <b id="valTopN">200.000</b></label>
+        <div class="controlRow">
+          <label><span>Limite de nós</span><b id="valTopN">200.000</b></label>
           <input id="sliderTopN" type="range" min="0" max="1000" value="650" step="1">
         </div>
         <div class="controlRow">
-          <label>Grau Mínimo: <b id="valDeg">0</b></label>
+          <label><span>Grau mín.</span><b id="valDeg">0</b></label>
           <input id="sliderDeg" type="range" min="0" max="100" value="0" step="1">
         </div>
         <div class="controlRow">
-          <label>Tamanho Nós: <b id="valSize">1.0x</b></label>
+          <label><span>Escala dos nós</span><b id="valSize">1.0x</b></label>
           <input id="sliderSize" type="range" min="0.4" max="2.5" value="1.0" step="0.1">
         </div>
         <div class="controlRow">
-          <label>Opacidade Arestas: <b id="valEdge">0.070</b></label>
-          <input id="sliderEdge" type="range" min="0.01" max="0.30" value="0.07" step="0.005">
+          <label><span>Opacidade das arestas</span><b id="valEdge">0.060</b></label>
+          <input id="sliderEdge" type="range" min="0.01" max="0.25" value="0.060" step="0.005">
         </div>
-        <div class="controlRow checks">
-          <label><input id="chkEdges" type="checkbox" checked> Arestas</label>
-          <label><input id="chkLabels" type="checkbox" checked> Rótulos</label>
+        <div class="panelSection checks">
+          <label class="checkLine"><input id="chkEdges" type="checkbox" checked><span>Arestas</span></label>
+          <label class="checkLine"><input id="chkLabels" type="checkbox" checked><span>Rótulos</span></label>
         </div>
       </section>
 
-      <!-- Painel de Comunidades -->
-      <section id="commPanel" class="card">
-        <div class="cardHeader">
-          <h3>Comunidades</h3>
-          <button id="clearFilter">Todas</button>
+      <!-- Popover: Grupos / Comunidades -->
+      <section id="commPanel" class="popoverPanel hidden">
+        <div class="panelHeader">
+          <h3>Grupos</h3>
+          <button id="clearFilter" class="ghostBtn" type="button">Todos</button>
         </div>
         <div id="commList"></div>
       </section>
-    </aside>
+    </div>
 
-    <!-- Barra Lateral Direita -->
+    <!-- Ilha Superior Direita: Modos -->
+    <div id="topRightHud" class="hudBar">
+      <button id="btnNet" class="hudBtn" type="button" title="Modo rede local">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/>
+          <path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/>
+        </svg>
+        <span>Rede</span>
+      </button>
+      <button id="btnPath" class="hudBtn" type="button" title="Menor rota entre artigos">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/>
+          <circle cx="18" cy="5" r="3"/>
+        </svg>
+        <span>Rota</span>
+      </button>
+      <span class="hudDivider"></span>
+      <button id="btnRandom" class="hudBtn iconOnly" type="button" title="Artigo aleatório" aria-label="Artigo aleatório">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2 18h1.4c1.3 0 2.5-.6 3.3-1.7l6.1-8.6c.7-1.1 2-1.7 3.3-1.7H22"/>
+          <path d="m18 2 4 4-4 4"/><path d="M2 6h1.9c1.5 0 2.9.9 3.6 2.2"/>
+          <path d="M22 18h-5.9c-1.3 0-2.6-.7-3.3-1.8l-.5-.8"/><path d="m18 14 4 4-4 4"/>
+        </svg>
+      </button>
+    </div>
+
+    <!-- Inspetor Flutuante Direito (sem cards aninhados) -->
     <aside id="rightSidebar">
-      <!-- Modo Rede: expansão incremental a partir de nós escolhidos -->
-      <section id="netPanel" class="card hidden">
-        <div class="cardHeader">
-          <h3>Modo Rede</h3>
-          <button id="closeNet" title="Sair do modo rede">✕</button>
+      <section id="netPanel" class="floatingPanel hidden">
+        <div class="panelHeader">
+          <h3>Rede local</h3>
+          <button id="closeNet" class="iconBtn" type="button" title="Fechar" aria-label="Fechar">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          </button>
         </div>
-        <p class="hint">Selecione um artigo para ver profundidade 1. Dê <b>duplo clique</b> em qualquer nó da rede para expandir +1 nível a partir dele mantendo o resto.</p>
-        <input id="netSearch" class="textField" type="text" placeholder="Buscar artigo para iniciar/expandir..." autocomplete="off">
+        <input id="netSearch" class="textField" type="text" placeholder="Adicionar artigo..." autocomplete="off">
         <div id="netSearchResults" class="inlineResults hidden"></div>
-        <div class="controlRow">
-          <label class="fieldLabel">Links a seguir</label>
-          <select id="netDir" class="textField">
-            <option value="both">Que saem e que entram</option>
-            <option value="out">Só os que saem</option>
-            <option value="in">Só os que entram</option>
-          </select>
+        <div class="panelSection">
+          <div class="controlRow">
+            <label><span>Direção</span></label>
+            <select id="netDir" class="textField">
+              <option value="both">Ambos</option>
+              <option value="out">Saída</option>
+              <option value="in">Entrada</option>
+            </select>
+          </div>
+          <div class="controlRow">
+            <label><span>Limite / nível</span><b id="valNetCap">3.000</b></label>
+            <input id="sliderNetCap" type="range" min="100" max="10000" value="3000" step="100">
+          </div>
+          <div class="controlRow">
+            <label><span>Arestas</span><b id="valNetEdge">0.16</b></label>
+            <input id="sliderNetEdge" type="range" min="0.02" max="0.60" value="0.16" step="0.02">
+          </div>
+          <div class="controlRow">
+            <label><span>Espaçamento</span><b id="valNetSpread">1.0x</b></label>
+            <input id="sliderNetSpread" type="range" min="0.5" max="2.5" value="1.0" step="0.1">
+          </div>
+          <label class="checkLine"><input id="chkNetCross" type="checkbox"><span>Arestas cruzadas</span></label>
         </div>
-        <div class="controlRow">
-          <label>Máx. nós por nível: <b id="valNetCap">3.000</b></label>
-          <input id="sliderNetCap" type="range" min="100" max="10000" value="3000" step="100">
-        </div>
-        <div class="controlRow">
-          <label>Opacidade arestas: <b id="valNetEdge">0.16</b></label>
-          <input id="sliderNetEdge" type="range" min="0.02" max="0.60" value="0.16" step="0.02">
-        </div>
-        <div class="controlRow">
-          <label>Espaçamento da rede: <b id="valNetSpread">1.0x</b></label>
-          <input id="sliderNetSpread" type="range" min="0.5" max="2.5" value="1.0" step="0.1">
-        </div>
-        <label class="checkLine" title="Desenha também links existentes entre nós já visíveis na rede">
-          <input id="chkNetCross" type="checkbox"> Links cruzados na rede
-        </label>
-        <div id="netSummary" class="hint"></div>
+        <div id="netSummary" class="monoMeta"></div>
         <div id="netSourcesList"></div>
         <div class="rowButtons">
-          <button id="netFit">Enquadrar rede</button>
-          <button id="netRelax" title="Reacomodar física da rede">↻ Reorganizar</button>
-          <button id="netClear">Limpar rede</button>
+          <button id="netFit" class="ghostBtn" type="button">Enquadrar</button>
+          <button id="netRelax" class="ghostBtn" type="button">Reorganizar</button>
+          <button id="netClear" class="ghostBtn" type="button">Limpar</button>
         </div>
       </section>
 
-      <!-- Menor caminho entre dois artigos -->
-      <section id="pathPanel" class="card hidden">
-        <div class="cardHeader">
-          <h3>Menor caminho</h3>
-          <button id="closePath" title="Fechar">✕</button>
+      <section id="pathPanel" class="floatingPanel hidden">
+        <div class="panelHeader">
+          <h3>Menor rota</h3>
+          <button id="closePath" class="iconBtn" type="button" title="Fechar" aria-label="Fechar">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          </button>
         </div>
-        <label class="fieldLabel">Origem</label>
-        <input id="pathFrom" class="textField" type="text" placeholder="Artigo de origem" autocomplete="off">
+        <label class="fieldLabel" for="pathFrom">Origem</label>
+        <input id="pathFrom" class="textField" type="text" placeholder="Artigo de origem..." autocomplete="off">
         <div id="pathFromResults" class="inlineResults hidden"></div>
-        <label class="fieldLabel">Destino</label>
-        <input id="pathTo" class="textField" type="text" placeholder="Artigo de destino" autocomplete="off">
+        <label class="fieldLabel" for="pathTo">Destino</label>
+        <input id="pathTo" class="textField" type="text" placeholder="Artigo de destino..." autocomplete="off">
         <div id="pathToResults" class="inlineResults hidden"></div>
         <div class="controlRow">
-          <label class="fieldLabel">Sentido dos links</label>
+          <label for="pathDir"><span>Sentido</span></label>
           <select id="pathDir" class="textField">
-            <option value="dir">Seguir os links (origem → destino)</option>
-            <option value="und">Ignorar o sentido</option>
+            <option value="dir">Direcionado</option>
+            <option value="und">Não direcionado</option>
           </select>
         </div>
-        <label class="checkLine" title="Esconde o resto do grafo enquanto o caminho está na tela (bem mais leve com zoom afastado)">
-          <input id="chkPathOnly" type="checkbox" checked> Mostrar só o caminho
-        </label>
+        <label class="checkLine"><input id="chkPathOnly" type="checkbox" checked><span>Ocultar fundo</span></label>
         <div class="rowButtons">
-          <button id="pathGo">Buscar caminho</button>
-          <button id="pathSwap" title="Trocar origem e destino">⇄</button>
-          <button id="pathClear">Limpar</button>
+          <button id="pathGo" class="primaryBtn" type="button">Calcular</button>
+          <button id="pathSwap" class="iconBtn" type="button" title="Inverter">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/></svg>
+          </button>
+          <button id="pathClear" class="ghostBtn" type="button">Limpar</button>
         </div>
         <div id="pathResult"></div>
       </section>
 
-      <!-- Painel de Detalhes do Nó -->
-      <section id="infoPanel" class="card hidden">
-        <div class="cardHeader">
+      <section id="infoPanel" class="floatingPanel hidden">
+        <div class="panelHeader">
           <h3 id="infoTitle"></h3>
-          <button id="clearSel" title="Fechar">✕</button>
-        </div>
-        <div class="infoBadges">
-          <span class="badge" id="infoDeg"></span>
-          <span class="badge" id="infoComm"></span>
-        </div>
-        <a id="wikiLink" href="#" target="_blank" rel="noopener">Abrir artigo na Wikipédia ↗</a>
-        <div class="rowButtons">
-          <button id="startNet">🕸️ Modo Rede</button>
-          <button id="expandFromInfo" class="hidden">+1 nível daqui</button>
-          <button id="setFrom">Usar como origem</button>
-          <button id="setTo">Usar como destino</button>
+          <button id="clearSel" class="iconBtn" type="button" title="Fechar" aria-label="Fechar">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          </button>
         </div>
 
-        <div id="hoodControls">
-          <h4>Vizinhança</h4>
+        <div class="infoMetaRow">
+          <span id="infoCommDot" class="dot"></span>
+          <span id="infoComm" class="infoCommName"></span>
+          <span class="metaSep">·</span>
+          <span id="infoDeg" class="monoMeta"></span>
+          <a id="wikiLink" href="#" target="_blank" rel="noopener">
+            <span>Wikipédia</span>
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h10v10"/><path d="M7 17 17 7"/></svg>
+          </a>
+        </div>
+
+        <div class="rowButtons">
+          <button id="startNet" class="ghostBtn" type="button">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></svg>
+            <span>Rede</span>
+          </button>
+          <button id="expandFromInfo" class="ghostBtn hidden" type="button">+1 nível</button>
+          <button id="setFrom" class="ghostBtn" type="button">Origem</button>
+          <button id="setTo" class="ghostBtn" type="button">Destino</button>
+        </div>
+
+        <div id="hoodControls" class="panelSection">
+          <div class="sectionHead">
+            <h4>Vizinhança</h4>
+            <button id="fitHood" class="linkBtn" type="button">Enquadrar</button>
+          </div>
           <div class="controlRow">
-            <label>Profundidade: <b id="valDepth">1</b></label>
+            <label><span>Profundidade</span><b id="valDepth">1</b></label>
             <input id="sliderDepth" type="range" min="1" max="5" value="1" step="1">
           </div>
           <div class="controlRow">
-            <label>Links a seguir</label>
+            <label><span>Direção</span></label>
             <select id="hoodDir" class="textField">
-              <option value="both">Que saem e que entram</option>
-              <option value="out">Só os que saem</option>
-              <option value="in">Só os que entram</option>
+              <option value="both">Ambos</option>
+              <option value="out">Saída</option>
+              <option value="in">Entrada</option>
             </select>
           </div>
           <div class="controlRow">
-            <label>Máx. nós desenhados: <b id="valMaxShown">2000</b></label>
+            <label><span>Limite visual</span><b id="valMaxShown">2.000</b></label>
             <input id="sliderMaxShown" type="range" min="100" max="20000" value="2000" step="100">
           </div>
           <div id="levelList"></div>
-          <button id="fitHood">Enquadrar vizinhança</button>
         </div>
 
-        <div id="neighborsSection">
-          <h4>Conexões diretas (<span id="infoNeighbors"></span>):</h4>
+        <div id="neighborsSection" class="panelSection">
+          <div class="sectionHead">
+            <h4>Conexões</h4>
+            <span id="infoNeighbors" class="monoMeta"></span>
+          </div>
           <div id="neighborsList"></div>
         </div>
       </section>
     </aside>
 
-    <!-- Tooltip Flutuante -->
+    <!-- Ilha Inferior Esquerda: Telemetria -->
+    <div id="bottomLeftHud" class="hudBar statusPill">
+      <span class="monoMeta"><b id="nodeCount">0</b> nós · <b id="edgeCount">0</b> arestas · <b id="commCount">0</b> grupos</span>
+      <span class="hudDivider"></span>
+      <span id="status">Carregando...</span>
+    </div>
+
+    <!-- Ilha Inferior Direita: Zoom e Enquadramento -->
+    <div id="bottomRightHud" class="hudBar">
+      <button id="btnZoomOut" class="hudBtn iconOnly" type="button" title="Afastar" aria-label="Afastar">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg>
+      </button>
+      <span id="zoomReadout" class="monoMeta">1.0x</span>
+      <button id="btnZoomIn" class="hudBtn iconOnly" type="button" title="Aproximar" aria-label="Aproximar">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+      </button>
+      <span class="hudDivider"></span>
+      <button id="btnReset" class="hudBtn iconOnly" type="button" title="Ajustar vista" aria-label="Ajustar vista">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="M9 21H3v-6"/><path d="m3 21 7-7"/></svg>
+      </button>
+    </div>
+
     <div id="tooltip" class="hidden"></div>
   </div>
 
-  <script src="graph.js?v=3"></script>
-  <script src="app.js?v=3"></script>
+  <script src="graph.js?v=5"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>
