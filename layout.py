@@ -31,30 +31,40 @@ NODE_DT = np.dtype([
 def load_edges():
     n = np.fromfile(NODES, dtype=NODE_DT)
     e = np.fromfile(EDGES, dtype=np.dtype([("s", "<u4"), ("t", "<u4")]))
-    lo, hi = int(n["id"][0]), int(n["id"][-1])
+    lo, hi = int(n["id"].min()), int(n["id"].max())
     lk = np.full(hi - lo + 1, -1, np.int32)
     lk[n["id"] - lo] = np.arange(n.size, dtype=np.int32)
-    src = lk[e["s"] - lo]
-    dst = lk[e["t"] - lo]
+    es, et = e["s"], e["t"]
+    in_bounds = (es >= lo) & (es <= hi) & (et >= lo) & (et <= hi)
+    es, et = es[in_bounds], et[in_bounds]
+    src = lk[es - lo]
+    dst = lk[et - lo]
     valid = (src >= 0) & (dst >= 0) & (src != dst)
     return n, src[valid], dst[valid]
 
 
 def louvain(src, dst, n):
     import igraph as ig
+    deg = np.bincount(src, minlength=n) + np.bincount(dst, minlength=n)
+    conn_idx = np.where(deg > 0)[0]
+    Nc = conn_idx.size
+    node_map = np.full(n, -1, np.int32)
+    node_map[conn_idx] = np.arange(Nc, dtype=np.int32)
     arr = np.empty((src.size, 2), np.int32)
-    arr[:, 0] = src
-    arr[:, 1] = dst
-    g = ig.Graph(n=n, edges=arr)
+    arr[:, 0] = node_map[src]
+    arr[:, 1] = node_map[dst]
+    del deg, node_map
+    g = ig.Graph(n=Nc, edges=arr)
     del arr
     t = time.time()
     levels = g.community_multilevel(return_levels=True)
-    print("louvain %.1fs niveis %s" % (time.time() - t, [len(l) for l in levels]))
-    out = np.empty((len(levels), n), np.int32)
+    print("louvain %.1fs niveis %s (conectados=%d, isolados=%d)" % (
+        time.time() - t, [len(l) for l in levels], Nc, n - Nc))
+    out = np.full((len(levels), n), -1, np.int32)
     for i, l in enumerate(levels):
-        out[i] = np.asarray(l.membership, np.int32)
+        out[i, conn_idx] = np.asarray(l.membership, np.int32)
     np.save(LEVELS, out)
-    del g, levels
+    del g, levels, conn_idx, out
     gc.collect()
 
 
@@ -141,7 +151,7 @@ def fft_repulsion(pos, mass, G, kernels):
 def layout_backbone(c1, src, dst, rng):
     """Estágio 1: Backbone macro (ex: levels[2]) via afinidade PPMI espectral + Cauchy t-SNE exato."""
     C1 = int(c1.max()) + 1
-    sz1 = np.bincount(c1, minlength=C1).astype(np.float64)
+    sz1 = np.bincount(c1[c1 >= 0], minlength=C1).astype(np.float64)
     u = c1[src]
     v = c1[dst]
     m = u != v
@@ -175,43 +185,58 @@ def layout_backbone(c1, src, dst, rng):
     mass = np.power(sz1[g_idx], 0.50)
     mass /= mass.mean()
     ew_n = ew / max(float(ew.mean()), 1e-6)
-    vel = np.zeros_like(coords)
 
-    iters = 300
-    for it in range(iters):
-        span = max(float(np.ptp(coords[:, 0])), float(np.ptp(coords[:, 1])), 1.0)
-        sigma2 = (0.18 * span * (0.45 ** (it / iters))) ** 2
+    if K > 2500:
+        coords_f32 = coords.astype(np.float32)
+        run_fft_cauchy(
+            coords_f32,
+            mass.astype(np.float32),
+            er.astype(np.int32),
+            ec.astype(np.int32),
+            ew_n.astype(np.float32),
+            iters=120,
+            G=256,
+            rep_bal=0.95,
+        )
+        coords = coords_f32.astype(np.float64)
+    else:
+        vel = np.zeros_like(coords)
 
-        dx = coords[:, 0:1] - coords[:, 0:1].T
-        dy = coords[:, 1:2] - coords[:, 1:2].T
-        d2 = dx * dx + dy * dy
-        q = 1.0 / ((1.0 + d2 / sigma2) ** 2)
-        np.fill_diagonal(q, 0.0)
-        mm = mass[:, None] * mass[None, :]
-        rx = (mm * q * dx).sum(axis=1)
-        ry = (mm * q * dy).sum(axis=1)
+        iters = 300
+        for it in range(iters):
+            span = max(float(np.ptp(coords[:, 0])), float(np.ptp(coords[:, 1])), 1.0)
+            sigma2 = (0.18 * span * (0.45 ** (it / iters))) ** 2
 
-        adx = coords[ec, 0] - coords[er, 0]
-        ady = coords[ec, 1] - coords[er, 1]
-        ad2 = adx * adx + ady * ady
-        af = ew_n / (1.0 + ad2 / (sigma2 * 2.0))
-        ax = np.bincount(er, af * adx, K) - np.bincount(ec, af * adx, K)
-        ay = np.bincount(er, af * ady, K) - np.bincount(ec, af * ady, K)
+            dx = coords[:, 0:1] - coords[:, 0:1].T
+            dy = coords[:, 1:2] - coords[:, 1:2].T
+            d2 = dx * dx + dy * dy
+            q = 1.0 / ((1.0 + d2 / sigma2) ** 2)
+            np.fill_diagonal(q, 0.0)
+            mm = mass[:, None] * mass[None, :]
+            rx = (mm * q * dx).sum(axis=1)
+            ry = (mm * q * dy).sum(axis=1)
 
-        att_m = np.mean(np.hypot(ax, ay)) + 1e-12
-        rep_m = np.mean(np.hypot(rx, ry)) + 1e-12
-        scale_r = 0.95 * (att_m / rep_m)
-        fx = ax + rx * scale_r
-        fy = ay + ry * scale_r
+            adx = coords[ec, 0] - coords[er, 0]
+            ady = coords[ec, 1] - coords[er, 1]
+            ad2 = adx * adx + ady * ady
+            af = ew_n / (1.0 + ad2 / (sigma2 * 2.0))
+            ax = np.bincount(er, af * adx, K) - np.bincount(ec, af * adx, K)
+            ay = np.bincount(er, af * ady, K) - np.bincount(ec, af * ady, K)
 
-        f_p95 = np.percentile(np.hypot(fx, fy), 95) + 1e-12
-        step_target = span * (0.03 * (1.0 - 0.8 * it / iters) + 0.003)
-        step = np.column_stack((fx, fy)) * (step_target / f_p95)
-        sn = np.hypot(step[:, 0], step[:, 1]) + 1e-9
-        step *= np.minimum(1.0, (2.0 * step_target) / sn)[:, None]
-        vel = 0.5 * vel + 0.5 * step
-        coords += vel
-        coords -= np.median(coords, axis=0)
+            att_m = np.mean(np.hypot(ax, ay)) + 1e-12
+            rep_m = np.mean(np.hypot(rx, ry)) + 1e-12
+            scale_r = 0.95 * (att_m / rep_m)
+            fx = ax + rx * scale_r
+            fy = ay + ry * scale_r
+
+            f_p95 = np.percentile(np.hypot(fx, fy), 95) + 1e-12
+            step_target = span * (0.03 * (1.0 - 0.8 * it / iters) + 0.003)
+            step = np.column_stack((fx, fy)) * (step_target / f_p95)
+            sn = np.hypot(step[:, 0], step[:, 1]) + 1e-9
+            step *= np.minimum(1.0, (2.0 * step_target) / sn)[:, None]
+            vel = 0.5 * vel + 0.5 * step
+            coords += vel
+            coords -= np.median(coords, axis=0)
 
     c1_pos = np.zeros((C1, 2), dtype=np.float32)
     c1_pos[g_idx] = coords.astype(np.float32)
@@ -278,10 +303,11 @@ def run_fft_cauchy(pos, mass, es, et, ew, iters, G, rep_bal=0.92):
 def layout_fine_communities(comm, c1, c1_pos, src, dst, rng):
     """Estágio 2: Refina as comunidades (ex: levels[1]) com repulsão Cauchy FFT."""
     C0 = int(comm.max()) + 1
-    size0 = np.bincount(comm, minlength=C0).astype(np.float64)
+    valid_c = comm >= 0
+    size0 = np.bincount(comm[valid_c], minlength=C0).astype(np.float64)
 
     c1_of = np.zeros(C0, dtype=np.int32)
-    c1_of[comm] = c1
+    c1_of[comm[valid_c]] = c1[valid_c]
 
     u = comm[src]
     v = comm[dst]
@@ -369,13 +395,24 @@ def main():
     N = n.size
     print("N=%d E=%d" % (N, src.size))
 
-    if not os.path.exists(LEVELS):
+    need_louvain = not os.path.exists(LEVELS)
+    if not need_louvain:
+        if os.path.getmtime(LEVELS) < os.path.getmtime(EDGES):
+            print("comm_levels.npy mais antigo que edges.bin; recalculando Louvain...")
+            need_louvain = True
+        else:
+            lv_hdr = np.load(LEVELS, mmap_mode="r")
+            if lv_hdr.ndim != 2 or lv_hdr.shape[1] != N:
+                print("comm_levels.npy incompativel (shape=%s vs N=%d); recalculando Louvain..." % (lv_hdr.shape, N))
+                need_louvain = True
+            del lv_hdr
+    if need_louvain:
         louvain(src, dst, N)
         print("comm_levels.npy salvo. Rode de novo para gerar o layout.")
         return
 
     levels = np.load(LEVELS)
-    comm = levels[min(1, len(levels) - 1)]
+    comm = levels[min(1, len(levels) - 1)].copy()
     c1 = levels[min(2, len(levels) - 1)]
     rng = np.random.default_rng(42)
 
@@ -402,7 +439,7 @@ def main():
     med_c = np.median(comm_pos[active], axis=0)
     r90_comm = float(np.percentile(
         np.hypot(comm_pos[active, 0] - med_c[0], comm_pos[active, 1] - med_c[1]), 90))
-    r_comm = (0.30 * r90_comm * np.sqrt(size0 / N)).astype(np.float32)
+    r_comm = (0.30 * r90_comm * np.sqrt(size0 / max(Nc, 1))).astype(np.float32)
 
     nb_x = np.bincount(src, comm_pos[comm[dst], 0], N) + np.bincount(dst, comm_pos[comm[src], 0], N)
     nb_y = np.bincount(src, comm_pos[comm[dst], 1], N) + np.bincount(dst, comm_pos[comm[src], 1], N)
@@ -469,8 +506,11 @@ def main():
     pos = np.empty((N, 2), dtype=np.float32)
     pos[conn_idx] = pos_conn
     if iso_idx.size:
-        pick = rng.choice(conn_idx, size=iso_idx.size, p=d_conn / d_conn.sum())
+        p_iso = d_conn.astype(np.float64)
+        p_iso /= p_iso.sum()
+        pick = rng.choice(conn_idx, size=iso_idx.size, p=p_iso)
         pos[iso_idx] = pos[pick] + rng.normal(0, 0.004, (iso_idx.size, 2)).astype(np.float32)
+        comm[iso_idx] = comm[pick]
     del d_conn
 
     print("Coordenadas finais: X [%.3f, %.3f] Y [%.3f, %.3f] (r98=%.3f antes de norm)" % (
@@ -483,7 +523,7 @@ def main():
     out["x"] = pos[:, 0]
     out["y"] = pos[:, 1]
     out["deg"] = deg.astype(np.uint32)
-    out["comm"] = comm
+    out["comm"] = comm.astype(np.uint32)
     if not os.path.exists(os.path.join(DIR, "nodes.orig.bin")):
         n.tofile(os.path.join(DIR, "nodes.orig.bin"))
     out.tofile(NODES)
