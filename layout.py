@@ -139,7 +139,7 @@ def fft_repulsion(pos, mass, G, kernels):
 
 
 def layout_backbone(c1, src, dst, rng):
-    """Estágio 1: Backbone em levels[1] via afinidade PPMI espectral + Cauchy t-SNE exato."""
+    """Estágio 1: Backbone macro (ex: levels[2]) via afinidade PPMI espectral + Cauchy t-SNE exato."""
     C1 = int(c1.max()) + 1
     sz1 = np.bincount(c1, minlength=C1).astype(np.float64)
     u = c1[src]
@@ -276,7 +276,7 @@ def run_fft_cauchy(pos, mass, es, et, ew, iters, G, rep_bal=0.92):
 
 
 def layout_fine_communities(comm, c1, c1_pos, src, dst, rng):
-    """Estágio 2: Refina as comunidades finas (levels[0]) com repulsão Cauchy FFT."""
+    """Estágio 2: Refina as comunidades (ex: levels[1]) com repulsão Cauchy FFT."""
     C0 = int(comm.max()) + 1
     size0 = np.bincount(comm, minlength=C0).astype(np.float64)
 
@@ -375,13 +375,13 @@ def main():
         return
 
     levels = np.load(LEVELS)
-    comm = levels[0]
-    c1 = levels[1]
+    comm = levels[min(1, len(levels) - 1)]
+    c1 = levels[min(2, len(levels) - 1)]
     rng = np.random.default_rng(42)
 
     t1 = time.time()
     c1_pos = layout_backbone(c1, src, dst, rng)
-    print("Estagio 1 (backbone %d comms levels[1]): %.1fs" % (c1_pos.shape[0], time.time() - t1))
+    print("Estagio 1 (backbone %d comms levels[2]): %.1fs" % (c1_pos.shape[0], time.time() - t1))
 
     t2 = time.time()
     comm_pos, size0, active = layout_fine_communities(comm, c1, c1_pos, src, dst, rng)

@@ -214,7 +214,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   // --- Dados (carregamento concorrente + lookup seguro denso/esparso) ---
   async function fetchBuffer(name) {
     for (const path of [name, '../' + name]) {
-      const res = await fetch(path);
+      const res = await fetch(path, { cache: 'no-cache' });
       if (res.ok) return res.arrayBuffer();
     }
   }
@@ -287,28 +287,76 @@ document.addEventListener('DOMContentLoaded', async () => {
   const decoder = new TextDecoder();
   const titleOf = i => decoder.decode(strings.subarray(titleOff[i], titleOff[i] + titleLen[i]));
 
-  // Comunidades: tamanho, hub (maior grau) e centroide
+  const titleCache = new Map();
+  const cachedTitleOf = i => {
+    let t = titleCache.get(i);
+    if (t === undefined) {
+      if (titleCache.size > 8000) titleCache.clear();
+      t = titleOf(i);
+      titleCache.set(i, t);
+    }
+    return t;
+  };
+
+  // Ordenação por grau decrescente (byDeg) e índice inverso (rankOf):
+  // na GPU os nós ficam ordenados por grau, então limitar a topN + minDeg
+  // desenha apenas um prefixo contínuo sem processar o resto.
+  const byDeg = new Int32Array(N), rankOf = new Uint32Array(N);
+  {
+    const SHn = 2 ** Math.ceil(Math.log2(N + 1)), keys = new Float64Array(N);
+    for (let i = 0; i < N; i++) keys[i] = deg[i] * SHn + i;
+    keys.sort();
+    for (let k = 0; k < N; k++) { const i = keys[N - 1 - k] % SHn; byDeg[k] = i; rankOf[i] = k; }
+  }
+
+  // Comunidades: tamanho, hub (menor rankOf = maior grau, alinhado com drawCount) e centroide
   const counts = new Uint32Array(C), hubOf = new Int32Array(C).fill(-1);
   const cxs = new Float64Array(C), cys = new Float64Array(C), c0 = new Float32Array(C * 2);
-  for (let i = 0; i < N; i++) {
-    const c = comm[i];
+  for (let r = N - 1; r >= 0; r--) {
+    const i = byDeg[r], c = comm[i];
     counts[c]++;
     cxs[c] += pos[i * 2];
     cys[c] += pos[i * 2 + 1];
-    if (hubOf[c] < 0 || deg[i] > deg[hubOf[c]]) hubOf[c] = i;
+    hubOf[c] = i;
   }
   for (let c = 0; c < C; c++) {
     const k = Math.max(1, counts[c]);
     c0[c * 2] = cxs[c] / k;
     c0[c * 2 + 1] = cys[c] / k;
   }
-  const top = Array.from({ length: C }, (_, i) => i).sort((a, b) => counts[b] - counts[a]).slice(0, 20);
-  const commTitle = c => titleOf(hubOf[c]);
+  const commLabX0 = new Float32Array(C), commLabY0 = new Float32Array(C), commRad = new Float32Array(C);
+  {
+    const r2Sum = new Float64Array(C);
+    for (let i = 0; i < N; i++) {
+      const c = comm[i], dx = pos0[i * 2] - c0[c * 2], dy = pos0[i * 2 + 1] - c0[c * 2 + 1];
+      r2Sum[c] += dx * dx + dy * dy;
+    }
+    for (let c = 0; c < C; c++) {
+      const h = hubOf[c];
+      const w = Math.min(1, Math.max(0, (counts[c] - 600) / 2400));
+      const hx = h >= 0 ? pos0[h * 2] : c0[c * 2], hy = h >= 0 ? pos0[h * 2 + 1] : c0[c * 2 + 1];
+      commLabX0[c] = w * c0[c * 2] + (1 - w) * hx;
+      commLabY0[c] = w * c0[c * 2 + 1] + (1 - w) * hy;
+      commRad[c] = Math.sqrt(r2Sum[c] / Math.max(1, counts[c]));
+    }
+  }
+  const MIN_COMM_LABEL_SIZE = 150;
+  const commsBySize = [];
+  for (let c = 0; c < C; c++) if (counts[c] >= 2) commsBySize.push(c);
+  commsBySize.sort((a, b) => counts[b] - counts[a]);
+  const top = commsBySize.slice(0, 20);
+  const commNames = new Array(C);
+  const commZIn = new Float32Array(C);
+  commsBySize.forEach((c, idx) => {
+    commNames[c] = titleOf(hubOf[c]);
+    commZIn[c] = idx < 20 ? 0.5 : Math.max(1.12, 4.2 - 0.75 * Math.log10(counts[c]));
+  });
+  const commTitle = c => commNames[c] !== undefined ? commNames[c] : (hubOf[c] >= 0 ? (commNames[c] = titleOf(hubOf[c])) : '');
 
   // Cores RGBA8 alinhadas em 32 bits (evita cópias shadow RGB8 no driver GPU)
   const hueIdx = new Uint32Array(C);
-  for (let c = 0; c < C; c++) hueIdx[c] = 20 + c;
-  top.forEach((c, r) => hueIdx[c] = r);
+  for (let c = 0; c < C; c++) hueIdx[c] = commsBySize.length + c;
+  commsBySize.forEach((c, r) => hueIdx[c] = r);
   const hsl = (h, s, l) => {
     const a = s * Math.min(l, 1 - l);
     const f = n => { const k = (n + h / 30) % 12; return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); };
@@ -326,19 +374,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     colors[io] = palette[co]; colors[io + 1] = palette[co + 1];
     colors[io + 2] = palette[co + 2]; colors[io + 3] = 255;
   }
-
-  // Ordenação por grau decrescente (byDeg) e índice inverso (rankOf):
-  // na GPU os nós ficam ordenados por grau, então limitar a topN + minDeg
-  // desenha apenas um prefixo contínuo sem processar o resto.
-  const byDeg = new Int32Array(N), rankOf = new Uint32Array(N);
-  {
-    const SHn = 2 ** Math.ceil(Math.log2(N + 1)), keys = new Float64Array(N);
-    for (let i = 0; i < N; i++) keys[i] = deg[i] * SHn + i;
-    keys.sort();
-    for (let k = 0; k < N; k++) { const i = keys[N - 1 - k] % SHn; byDeg[k] = i; rankOf[i] = k; }
-  }
-  const hubs = Array.from(byDeg.subarray(0, Math.min(N, 300)));
-  const hubTitles = hubs.map(titleOf);
 
   // primeiro índice com arr[idx] >= v (arr crescente)
   const lowerBound = (arr, v) => {
@@ -360,7 +395,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Grid espacial dinâmico para hover/clique (sem restrição ao intervalo [-1, 1])
   const GS = 256;
   const gridHead = new Int32Array(GS * GS).fill(-1), gridNext = new Int32Array(N);
-  let gMinX = -1, gMinY = -1, gScaleX = GS / 2, gScaleY = GS / 2;
+  let gMinX = -1, gMinY = -1, gScaleX = GS / 2, gScaleY = GS / 2, gridSynced = true;
   const gcellX = x => Math.min(GS - 1, Math.max(0, ((x - gMinX) * gScaleX) | 0));
   const gcellY = y => Math.min(GS - 1, Math.max(0, ((y - gMinY) * gScaleY) | 0));
   const buildGrid = () => {
@@ -374,11 +409,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     gScaleX = (GS - 1e-4) / Math.max(x1 - x0, 1e-6);
     gScaleY = (GS - 1e-4) / Math.max(y1 - y0, 1e-6);
     gridHead.fill(-1);
-    for (let i = 0; i < N; i++) {
+    for (let r = N - 1; r >= 0; r--) {
+      const i = byDeg[r];
       const cell = gcellY(pos[i * 2 + 1]) * GS + gcellX(pos[i * 2]);
       gridNext[i] = gridHead[cell];
       gridHead[cell] = i;
     }
+    gridSynced = true;
   };
   buildGrid();
 
@@ -637,16 +674,101 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     if (hideBg()) { ctx.globalAlpha = 1; return; }
 
-    const ca = Math.max(0, Math.min(1, (3.2 - cam.zoom) / 2));
-    if (ca > 0 && filterComm < 0)
-      for (const c of top) put(commTitle(c), cxs[c] / counts[c], cys[c] / counts[c], 15, rgb(c), ca, true);
+    const md = minDeg, dc = drawCount(), G = 1 - grav;
+    const padX = 80 * dpr / s, padY = 24 * dpr / s;
+    const vx0 = -tx / s - padX, vx1 = (W - tx) / s + padX;
+    const vy0 = -ty / s - padY, vy1 = (H - ty) / s + padY;
+    const wxCam = (W * 0.5 - tx) / s, wyCam = (H * 0.5 - ty) / s;
+    const labeledHubs = new Set();
 
-    const md = minDeg, dc = drawCount();
-    const n = cam.zoom < 1.5 ? 0 : Math.min(hubs.length, Math.floor(8 * cam.zoom * cam.zoom));
-    for (let k = 0; k < n; k++) {
-      const i = hubs[k];
-      if ((filterComm >= 0 && comm[i] !== filterComm) || deg[i] < md || rankOf[i] >= dc) continue;
-      put(hubTitles[k], pos[i * 2], pos[i * 2 + 1], 12, '#e2e8f0', 0.9);
+    // 1) Rótulos de comunidades: entrada logarítmica por tamanho, saída pelo raio espacial real na tela
+    if (filterComm < 0) {
+      const commCand = [];
+      for (let k = 0; k < commsBySize.length; k++) {
+        const c = commsBySize[k];
+        if (counts[c] < MIN_COMM_LABEL_SIZE) break;
+        const zi = commZIn[c];
+        if (cam.zoom <= zi) break;
+        const hub = hubOf[c];
+        if (hub < 0 || deg[hub] < md || rankOf[hub] >= dc) continue;
+        const zf = zi * 1.25;
+        const effR = Math.max(commRad[c] * G, 0.012);
+        const zfd = Math.max(zf * 2.2, 0.55 / (0.98 * effR));
+        const zo = zfd * 1.55;
+        if (cam.zoom >= zo) continue;
+        const c2 = c * 2;
+        const wx = c0[c2] * spread + (commLabX0[c] - c0[c2]) * G;
+        const wy = c0[c2 + 1] * spread + (commLabY0[c] - c0[c2 + 1]) * G;
+        if (wx < vx0 || wx > vx1 || wy < vy0 || wy > vy1) continue;
+        const ca = Math.min(1, (cam.zoom - zi) / (zf - zi)) * Math.min(1, (zo - cam.zoom) / (zo - zfd));
+        if (ca <= 0.04) continue;
+        const d2 = ((wx - wxCam) * cam.zoom) ** 2 + ((wy - wyCam) * cam.zoom) ** 2;
+        commCand.push({ c, hub, wx, wy, ca, prio: ca - 0.15 * Math.min(1, d2) });
+      }
+      commCand.sort((a, b) => (b.prio - a.prio) || (counts[b.c] - counts[a.c]));
+      let commPlaced = 0;
+      for (let k = 0; k < commCand.length && commPlaced < 60; k++) {
+        const { c, hub, wx, wy, ca } = commCand[k];
+        const fSize = counts[c] >= 20000 ? 15 : counts[c] >= 1000 ? 13.5 : 12.5;
+        const before = placed.length;
+        put(commNames[c], wx, wy, fSize, rgb(c), ca, true);
+        if (placed.length > before) {
+          labeledHubs.add(hub);
+          commPlaced++;
+        }
+      }
+    }
+
+    // 2) Rótulos de artigos: vista ampla usa top global; zoom aproximado usa células visíveis do grid espacial
+    if (cam.zoom >= 1.45) {
+      const liveX = i => { const c2 = comm[i] * 2; return c0[c2] * spread + (pos0[i * 2] - c0[c2]) * G; };
+      const liveY = i => { const c2 = comm[i] * 2; return c0[c2 + 1] * spread + (pos0[i * 2 + 1] - c0[c2 + 1]) * G; };
+      const maxArt = Math.min(90, Math.floor(10 + 15 * Math.log2(cam.zoom)));
+      const yOff = cam.zoom >= 6 ? (8 * dpr / s) : 0;
+      const gx0 = gcellX(vx0), gx1 = gcellX(vx1), gy0 = gcellY(vy0), gy1 = gcellY(vy1);
+      const nCells = (gx1 - gx0 + 1) * (gy1 - gy0 + 1);
+      let artPlaced = 0;
+
+      if (!gridSynced || nCells > 2200) {
+        const lim = Math.min(dc, Math.floor(130 * cam.zoom * cam.zoom));
+        for (let r = 0; r < lim && artPlaced < maxArt; r++) {
+          const i = byDeg[r];
+          if (deg[i] < md) break;
+          if (labeledHubs.has(i) || (filterComm >= 0 && comm[i] !== filterComm)) continue;
+          const wx = liveX(i), wy = liveY(i);
+          if (wx < vx0 || wx > vx1 || wy < vy0 || wy > vy1) continue;
+          const before = placed.length;
+          const major = deg[i] >= 2500;
+          put(cachedTitleOf(i), wx, wy - yOff, major ? 12.5 : 12, '#e2e8f0', 0.9, major);
+          if (placed.length > before) artPlaced++;
+        }
+      } else {
+        const perCell = nCells > 400 ? 10 : nCells > 80 ? 28 : 80;
+        const cand = [];
+        for (let gy = gy0; gy <= gy1; gy++) {
+          const row = gy * GS;
+          for (let gx = gx0; gx <= gx1; gx++) {
+            let taken = 0;
+            for (let i = gridHead[row + gx]; i !== -1; i = gridNext[i]) {
+              if (deg[i] < md || rankOf[i] >= dc) break;
+              if (labeledHubs.has(i) || (filterComm >= 0 && comm[i] !== filterComm)) continue;
+              const wx = liveX(i), wy = liveY(i);
+              if (wx >= vx0 && wx <= vx1 && wy >= vy0 && wy <= vy1) {
+                cand.push(i);
+                if (++taken >= perCell) break;
+              }
+            }
+          }
+        }
+        cand.sort((a, b) => rankOf[a] - rankOf[b]);
+        for (let k = 0; k < cand.length && artPlaced < maxArt; k++) {
+          const i = cand[k];
+          const before = placed.length;
+          const major = deg[i] >= 2500;
+          put(cachedTitleOf(i), liveX(i), liveY(i) - yOff, major ? 12.5 : 12, '#e2e8f0', 0.92, major);
+          if (placed.length > before) artPlaced++;
+        }
+      }
     }
     ctx.globalAlpha = 1;
   }
@@ -695,7 +817,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     for (let gy = gcellY(wy - r); gy <= gcellY(wy + r); gy++)
       for (let gx = gcellX(wx - r); gx <= gcellX(wx + r); gx++)
         for (let i = gridHead[gy * GS + gx]; i !== -1; i = gridNext[i]) {
-          if ((filterComm >= 0 && comm[i] !== filterComm) || deg[i] < md || rankOf[i] >= dc) continue;
+          if (deg[i] < md || rankOf[i] >= dc) break;
+          if (filterComm >= 0 && comm[i] !== filterComm) continue;
           const dx = pos[i * 2] - wx, dy = pos[i * 2 + 1] - wy, d = dx * dx + dy * dy;
           if (d < best) { best = d; hit = i; }
         }
@@ -1445,7 +1568,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     uploadHL();
   }
   const bindLayout = (id, fn) => {
-    $(id).oninput = e => { fn(+e.target.value); updateLiveLayout(); };
+    $(id).oninput = e => { gridSynced = false; fn(+e.target.value); updateLiveLayout(); };
     $(id).onchange = relayout;
   };
   bindLayout('sliderSpread', v => { spread = v; $('valSpread').textContent = v.toFixed(1) + 'x'; });
