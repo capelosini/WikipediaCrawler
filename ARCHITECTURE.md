@@ -1,63 +1,49 @@
-# Arquitetura: Comunidades, Layout e Renderização
+# Arquitetura: Dados, Comunidades, Layout e Renderização
 
-Resumo técnico de como as comunidades são detectadas, posicionadas em 2D e renderizadas em tempo real no navegador.
-
----
-
-## 1. Pipeline de Dados e Binários
-
-1. **Coleta e Grafo** ([crawler.py](file:///home/ghostshell/%C3%81rea%20de%20trabalho/WikipediaCrawler/crawler.py), [normalizer.py](file:///home/ghostshell/%C3%81rea%20de%20trabalho/WikipediaCrawler/normalizer.py)): extrai wikilinks `[[...]]` e grava páginas e relações `(:Page)-[:LINKS]->(:Page)` no Neo4j.
-2. **Exportação Binária** ([neo4jData2Bin.py](file:///home/ghostshell/%C3%81rea%20de%20trabalho/WikipediaCrawler/neo4jData2Bin.py)): gera três arquivos lidos direto em `ArrayBuffer` pelo navegador:
-   - `nodes.bin` — **26 bytes/nó** (`<I f f I I I H`): `id`, `x`, `y`, `degree`, `communityId`, `stringOffset`, `titleLength`.
-   - `edges.bin` — **8 bytes/aresta** (`<I I`): `source`, `target`.
-   - `strings.bin` — títulos em UTF-8 concatenados.
+Este documento detalha como o grafo de citações científicas é coletado, compactado em formato binário, organizado espacialmente em múltiplas escalas e explorado em tempo real no navegador via WebGL2.
 
 ---
 
-## 2. Detecção de Comunidades ([layout.py](file:///home/ghostshell/%C3%81rea%20de%20trabalho/WikipediaCrawler/layout.py))
+## 1. Pipeline de Dados e Contrato Binário
 
-Na primeira execução, `louvain()` constrói o grafo não-direcionado no `igraph` e executa **Louvain multinível** (`community_multilevel(return_levels=True)`), salvando toda a hierarquia em `frontend/comm_levels.npy`:
+A coleta parte de [OpenAlexCrawler.py](OpenAlexCrawler.py), que consulta a API do OpenAlex com paginação por cursor filtrando artigos de Ciência da Computação (`primary_topic.field.id:17,type:article`) e persiste os documentos na coleção `works` do banco `ArticleCrawler` no MongoDB. Cada registro guarda metadados bibliográficos e a lista de referências (`referenced_works`) já normalizadas para identificadores curtos.
 
-- Cada nível agrupa nós maximizando a **modularidade** (alta densidade de links internos vs. externos), indo do nível mais fino (`levels[0]`) ao mais agregado (`levels[-1]`).
-- Nós sem nenhuma aresta válida (`deg == 0`) formam automaticamente comunidades unitárias de tamanho 1.
-- Na execução atual do layout:
-  - **`levels[2]`** define as macro-regiões estruturais (backbone).
-  - **`levels[1]`** é gravado como o campo `comm` final em `nodes.bin` (reduzindo milhares de microgrupos para ~1.095 comunidades conectadas com tamanho $\ge 2$).
+Na etapa de exportação, [mongoWorks2Bin.py](mongoWorks2Bin.py) faz duas varreduras em *streaming* sobre o MongoDB para evitar materializar milhões de documentos em formato textual no navegador. Em vez de JSON, o exportador grava arquivos binários planos que o cliente lê diretamente em `ArrayBuffer`: `nodes.bin` armazena 26 bytes em *little-endian* por artigo no formato `<I f f I I I H` (`id`, `x`, `y`, `degree`, `communityId`, `stringOffset`, `titleLength`); `edges.bin` grava 8 bytes por citação dirigida `<I I` (`citante -> citado`), descartando auto-laços e referências fora do corpus indexado; `strings.bin` concatena os títulos em UTF-8 de forma contígua; e `dois.bin` (também gerável isoladamente via `--dois-only`) armazena um DOI normalizado por linha em UTF-8 para busca direta sem alterar o layout dos nós. Esse mesmo contrato binário preserva compatibilidade direta com o exportador legado baseado em Neo4j ([neo4jData2Bin.py](neo4jData2Bin.py)).
 
 ---
 
-## 3. Algoritmo de Layout em 3 Estágios ([layout.py](file:///home/ghostshell/%C3%81rea%20de%20trabalho/WikipediaCrawler/layout.py))
+## 2. Detecção Hierárquica de Comunidades
 
-O layout combina inicialização espectral com otimização **t-SNE / Cauchy** acelerada por **FFT** e **balanço virial** (sem gravidade central artificial, preservando assimetrias e filamentos):
+Antes do posicionamento espacial, [layout.py](layout.py) particiona o grafo em comunidades temáticas usando a implementação multinível do algoritmo de Louvain no `igraph` (`community_multilevel(return_levels=True)`). Os níveis encontrados são armazenados em `frontend/comm_levels.npy` para reaproveitamento entre execuções, mas o cache é validado automaticamente: caso o arquivo não exista, seja mais antigo que `edges.bin` ou tenha dimensão incompatível com o número atual de nós `N`, o Louvain é recalculado.
 
-1. **Estágio 1 — Backbone macro (`layout_backbone`, sobre `levels[2]`)**:
-   - Extrai o componente gigante entre comunidades e pondera arestas por **PPMI** (*Positive Pointwise Mutual Information*): $\max(0, \log \frac{w_{uv} \cdot T}{d_u d_v}) \cdot w_{uv}^{0.40}$.
-   - Calcula os autovetores dominantes (2º e 3º) do Laplaciano normalizado $D^{-1/2} A D^{-1/2}$ via `eigsh` como posição inicial.
-   - Refina com 300 iterações de Cauchy t-SNE exato $O(K^2)$ entre pares de comunidades, escalando a repulsão a cada passo pela razão $\text{balanço} \times \frac{\overline{|F_{\text{att}}|}}{\overline{|F_{\text{rep}}|}}$.
-2. **Estágio 2 — Comunidades (`layout_fine_communities`, sobre `levels[1]`)**:
-   - Inicializa cada comunidade de `levels[1]` a partir de seu pai em `levels[2]` e das vizinhas conectadas, com pesos de atração combinando PPMI e acoplamento relativo (`tether`).
-   - Executa 60 iterações de `run_fft_cauchy` em grade $G = 256$: deposita massas via interpolação bilinear numa grade com *zero-padding* $2G \times 2G$ e calcula a repulsão Cauchy de duas escalas ($\sigma = 0.055G$ e $0.014G$) por convolução `rfft2`/`irfft2` em $O(G^2 \log G)$.
-3. **Estágio 3 — Nós individuais (`main`, nós com `deg > 0`)**:
-   - Posiciona cada nó conectado combinando sua comunidade e a média das comunidades vizinhas, com dispersão proporcional à área da comunidade.
-   - Preserva 100% das arestas ligadas a nós de grau $\le 25$ (evitando nós órfãos) e 50% das arestas entre hubs de grau alto; pondera cada aresta inversamente ao grau das pontas.
-   - Roda 32 iterações de `run_fft_cauchy` ($G = 512$), aplica 2 passagens de compactação em folhas distantes (`deg <= 4` e distância $> 2.2 \times \text{mediana}$) e normaliza tudo isotropicamente pelo percentil 98 do raio. Nós isolados (`deg == 0`) são colocados próximos a nós conectados amostrados por grau.
+Em grafos de citações reais, uma parcela expressiva dos artigos permanece sem arestas dentro do recorte coletado (`deg == 0`). Executar o Louvain sobre esses nós isolados geraria milhões de comunidades unitárias, inflando desnecessariamente a paleta de cores, a textura de centroides na GPU e os laços de comunidades no navegador. Por isso, [layout.py](layout.py) filtra apenas o subgrafo conectado (`deg > 0`) com índices densos `0 .. Nc - 1` antes de chamar o `igraph`, gravando `-1` nos nós isolados em `comm_levels.npy`. O nível mais agregado `levels[2]` fornece as macro-regiões do *backbone*, enquanto `levels[1]` define o identificador final `comm` gravado em `nodes.bin`. Ao término do layout, os nós isolados são posicionados próximos a artigos conectados amostrados em `float64` proporcionalmente ao grau e herdam a comunidade do nó de referência.
 
 ---
 
-## 4. Algoritmos de Grafo no Frontend ([graph.js](file:///home/ghostshell/%C3%81rea%20de%20trabalho/WikipediaCrawler/frontend/graph.js))
+## 3. Layout Multinível por PPMI Espectral e Cauchy-FFT
 
-- **Índice CSR (`buildCSR`)**: converte `edges.bin` em quatro `Uint32Array` contíguos (`outOff`/`outAdj` e `inOff`/`inAdj`), permitindo consultar vizinhos de saída e entrada em $O(1)$ sem alocar objetos por nó.
-- **Vizinhança e Caminho (`bfsBounded`, `shortestPath`)**: BFS com carimbo numérico (*stamp*) reutilizando buffers pré-alocados (zero alocação por clique); o menor caminho usa **BFS bidirecional**, expandindo sempre a menor fronteira.
-- **Modo Rede (`buildNetwork` + `stepNetLayout`)**: constrói o subgrafo união de múltiplas fontes mantendo coordenadas existentes ao expandir novos nós em leque. A física aplica molas nas arestas da árvore, atração fraca em arestas cruzadas e repulsão com prevenção de sobreposição via **Quadtree Barnes-Hut** ($\theta^2 = 0.85$) quando $K > 400$ (ou cálculo direto para $K \le 400$).
+O posicionamento em [layout.py](layout.py) evita gravidade central artificial para preservar assimetrias, filamentos e fronteiras orgânicas entre subáreas. Em todos os estágios, o equilíbrio entre forças atrativas e repulsivas é mantido por balanço virial dinâmico, ajustando a escala da repulsão a cada iteração pela razão $\text{balanço} \times \overline{|F_{\text{att}}|} / \overline{|F_{\text{rep}}|}$ e aplicando resfriamento gradual no passo de integração com momento.
+
+No **Estágio 1 (`layout_backbone`)**, o algoritmo extrai o componente gigante do grafo agregado de comunidades em `levels[2]` e pondera as ligações entre comunidades por *Positive Pointwise Mutual Information* ($\max(0, \log \frac{w_{uv} \cdot T}{d_u d_v}) \cdot w_{uv}^{0.40}$), destacando afinidades estruturais além da mera frequência bruta de citações. Os autovetores dominantes (2º e 3º) do operador normalizado $D^{-1/2} A D^{-1/2}$ são calculados com `eigsh` para fornecer uma inicialização espectral global, refinada em seguida por 300 iterações de Cauchy t-SNE exato em $O(K^2)$ (ou via `run_fft_cauchy` com grade $G = 256$ caso $K > 2500$).
+
+No **Estágio 2 (`layout_fine_communities`)**, as comunidades mais finas de `levels[1]` herdam a coordenada de seu grupo pai em `levels[2]` combinada à média ponderada das comunidades vizinhas. A atração mescla o peso PPMI com um termo de acoplamento relativo (*tether*) que impede a fragmentação de grupos periféricos, enquanto a repulsão passa a ser calculada por `run_fft_cauchy` em uma grade $G = 256$ com *zero-padding* $2G \times 2G$. A convolução via `rfft2`/`irfft2` avalia em $O(G^2 \log G)$ um kernel Cauchy não-periódico de duas escalas ($\sigma = 0.055G$ e $0.014G$), separando simultaneamente blocos médios e clusters locais.
+
+No **Estágio 3**, os nós individuais conectados são inicializados entre o centroide de sua comunidade e o das comunidades vizinhas, com dispersão proporcional ao raio do grupo e atenuada logaritmicamente pelo grau. Para manter a coesão sem saturar a memória com dezenas de milhões de citações entre grandes *hubs*, preservam-se 100% das arestas ligadas a nós de grau $\le 25$ e metade das arestas restantes, ponderadas inversamente ao grau das pontas. Após 32 iterações de `run_fft_cauchy` ($G = 512$), duas passagens de compactação aproximam folhas de grau baixo (`deg <= 4`) que tenham se afastado além de $2.2\times$ o comprimento mediano de aresta. Por fim, as coordenadas são centralizadas na mediana e normalizadas isotropicamente pelo percentil 98 do raio, antes da inserção dos artigos isolados.
 
 ---
 
-## 5. Renderização WebGL2 e Interação ([app.js](file:///home/ghostshell/%C3%81rea%20de%20trabalho/WikipediaCrawler/frontend/app.js))
+## 4. Representação em Memória e Algoritmos no Cliente
 
-- **Prefixo por Grau (`byDeg` / `rankOf`)**: os vértices são gravados na GPU em ordem decrescente de grau. O filtro `Máx. nós (top N)` + `Grau Mínimo` usa busca binária (`drawCount`) e desenha apenas um prefixo contínuo em `gl.drawArrays(gl.POINTS, 0, dc)`.
-- **Espinha Dorsal de Arestas**: seleciona até `MAX_BG_EDGES = 550.000` arestas de saída (máximo `PER_NODE_K = 6` por nó, priorizando mesma comunidade e menor distância), ordenadas por `max(rankOf[s], rankOf[t])` para desenhar apenas arestas com ambas as pontas visíveis. O shader `edgeProg` atenua a opacidade conforme o comprimento da aresta.
-- **Espalhamento e Gravidade na GPU**: os centroides das comunidades ficam em uma textura `RG32F` (`u_centTex`). Os sliders ajustam `c * spread + (p0 - c) * (1 - grav)` direto nos *vertex shaders* a 60 FPS sem reenviar buffers de milhões de nós.
-- **Picking Espacial**: um grid $256 \times 256$ (`gridHead`/`gridNext`) com listas encadeadas ordenadas por grau permite *hover* e clique instantâneos no nó de maior relevância sob o cursor.
-- **Rótulos Progressivos (`drawLabels`)**:
-  - **Comunidades**: entram em escala logarítmica por tamanho (`commZIn`), ancoradas entre o centroide e o hub conforme o porte (`commLabX0`/`commLabY0`), e somem ao aproximar além do raio espacial da comunidade (`commRad`), priorizando rótulos em foco próximos ao centro da tela com anti-colisão 2D.
-  - **Artigos**: em zoom médio/alto, lê apenas os primeiros itens das células visíveis do grid espacial (já ordenadas por grau) e destaca artigos locais da região visível.
+Ao carregar os binários no navegador, [frontend/graph.js](frontend/graph.js) constrói um índice duplo em formato *Compressed Sparse Row* (`buildCSR`) diretamente sobre `Uint32Array`, mantendo os pares `outOff`/`outAdj` para as referências feitas por cada artigo e `inOff`/`inAdj` para as citações recebidas. Essa estrutura ocupa memória contígua previsível (~260 MB para ~33 milhões de arestas) sem criar objetos JavaScript por vértice ou aresta, garantindo acesso em $O(1)$ às faixas de adjacência.
+
+As buscas de vizinhança (`bfsFast`) e de menor rota (`shortestPath`) operam sobre buffers pré-alocados reutilizáveis com carimbos numéricos (*stamps*), eliminando pressões de alocação e *garbage collection* a cada clique. O cálculo de menor caminho utiliza BFS bidirecional, expandindo a menor fronteira entre origem e destino, tanto no modo direcionado (seguindo a cadeia `citante -> citado`) quanto no não-direcionado. Já o **Modo Rede** (`buildNetwork` + `stepNetLayout`) mantém um subgrafo incremental multi-fonte em layout próprio por simulação de forças: novas expansões posicionam os nós descobertos em leque ao redor da raiz sem resetar posições já estabilizadas, aplicando molas nas arestas da árvore BFS, atração fraca em citações cruzadas e repulsão com prevenção de sobreposição acelerada por Quadtree Barnes-Hut ($\theta^2 = 0.85$) quando o subgrafo supera 400 artigos.
+
+---
+
+## 5. Renderização WebGL2 e Navegação em Escala
+
+Toda a renderização de pontos e linhas ocorre em WebGL2 dentro de [frontend/app.js](frontend/app.js). Na preparação dos buffers de GPU, os artigos são reordenados por grau decrescente (`byDeg`/`rankOf`). Essa ordenação permite que os controles de **Limite de artigos** e **Grau mín.** determinem, por busca binária (`drawCount`), apenas o comprimento de um prefixo contínuo passado diretamente a `gl.drawArrays(gl.POINTS, 0, dc)`. Para as citações de fundo, seleciona-se uma espinha dorsal de até 550.000 arestas estruturais (até 6 por artigo, priorizando mesma comunidade e menor distância espacial), ordenadas pelo maior índice de rank entre as duas pontas (`max(rankOf[s], rankOf[t])`). Quando um artigo altamente citado não possui referências de saída registradas no recorte, a seleção recorre às citações de entrada (`inAdj`) para não deixá-lo visualmente desconectado.
+
+Os ajustes interativos de **Dispersão**, **Coesão** e **Rotação** rodam a 60 FPS sem reenviar os buffers de milhões de vértices: os centroides das comunidades são carregados em uma textura `RG32F` (`u_centTex`), os *vertex shaders* calculam `c * spread + (p0 - c) * (1 - grav)` e aplicam a rotação da câmera via `u_rot` (`cos θ, sin θ`) — espelhada de forma inversa na grade de fundo e no *picking* —, enquanto a CPU sincroniza posições e o grid espacial apenas ao soltar os controles de layout. Para *hover* e seleção instantânea sem percorrer milhões de pontos, um grid espacial $256 \times 256$ (`gridHead`/`gridNext`) encadeia os artigos de cada célula já em ordem de relevância (grau decrescente).
+
+Por fim, os rótulos em Canvas 2D combinam duas camadas com detecção de colisão 2D e cache de largura de texto. Os rótulos de comunidades surgem de forma logarítmica conforme o porte do grupo (`commZIn`), ancorados entre o centroide e o principal artigo da comunidade (`commLabX0`/`commLabY0`), e desaparecem suavemente quando o zoom ultrapassa o raio projetado da comunidade (`commRad`). Em zoom médio e alto, os rótulos individuais de artigos consultam apenas as células visíveis do grid espacial (ou o topo global durante arrastos antes da sincronização) e aplicam truncamento inteligente por palavras para manter títulos científicos longos legíveis na tela.
