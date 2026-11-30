@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=6">
+  <link rel="stylesheet" href="style.css?v=7">
 </head>
 <body>
   <canvas id="graphCanvas"></canvas>
@@ -41,6 +41,13 @@
             <path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>
           </svg>
           <span>Grupos</span>
+          <span class="filterDot"></span>
+        </button>
+        <button id="btnToggleFilters" class="hudBtn" type="button" title="Filtrar artigos">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>
+          </svg>
+          <span>Filtros</span>
           <span class="filterDot"></span>
         </button>
       </div>
@@ -91,6 +98,73 @@
           <button id="clearFilter" class="ghostBtn" type="button">Todos</button>
         </div>
         <div id="commList"></div>
+      </section>
+
+      <!-- Popover: Filtros do Grafo -->
+      <section id="filtersPanel" class="popoverPanel hidden">
+        <div class="panelHeader">
+          <h3>Filtros</h3>
+          <button id="clearFilters" class="ghostBtn" type="button">Limpar</button>
+        </div>
+        <div id="filterSummary" class="monoMeta filterSummary">Todos os artigos visíveis</div>
+        <div class="filtersBody">
+          <div class="metaFilterBlock is-loading">
+            <div class="controlRow">
+              <label><span>Período (ano)</span><b id="valYearRange">Carregando...</b></label>
+              <div class="yearInputs">
+                <input id="filterYearFrom" class="textField" type="number" placeholder="Início" disabled>
+                <span class="metaSep">–</span>
+                <input id="filterYearTo" class="textField" type="number" placeholder="Fim" disabled>
+              </div>
+              <div class="yearSliders">
+                <input id="sliderYearFrom" type="range" min="1847" max="2026" value="1847" step="1" disabled>
+                <input id="sliderYearTo" type="range" min="1847" max="2026" value="2026" step="1" disabled>
+              </div>
+              <div class="presetRow">
+                <button class="presetBtn active" type="button" data-range="all" disabled>Todos</button>
+                <button class="presetBtn" type="button" data-range="le2000" disabled>≤ 2000</button>
+                <button class="presetBtn" type="button" data-range="2001-2015" disabled>2001–2015</button>
+                <button class="presetBtn" type="button" data-range="ge2016" disabled>2016+</button>
+                <button class="presetBtn" type="button" data-range="last5" disabled>Últimos 5a</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="panelSection">
+            <div class="controlRow">
+              <label><span>Citações recebidas mín.</span><b id="valMinCit">0</b></label>
+              <input id="sliderMinCit" type="range" min="0" max="100" value="0" step="1">
+            </div>
+          </div>
+
+          <div class="panelSection metaFilterBlock is-loading">
+            <div class="controlRow">
+              <label for="filterTopic"><span>Tópico (OpenAlex)</span></label>
+              <select id="filterTopic" class="textField" disabled>
+                <option value="0">Todos os tópicos</option>
+              </select>
+            </div>
+            <div class="controlRow">
+              <label for="filterOA"><span>Acesso aberto</span></label>
+              <select id="filterOA" class="textField" disabled>
+                <option value="all">Todos</option>
+                <option value="oa">Somente Open Access</option>
+                <option value="closed">Somente acesso fechado</option>
+              </select>
+            </div>
+            <div class="controlRow">
+              <label for="filterLang"><span>Idioma</span></label>
+              <select id="filterLang" class="textField" disabled>
+                <option value="0">Todos os idiomas</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="panelSection filterChecks">
+            <label class="checkLine"><input id="chkHideIso" type="checkbox"><span>Ocultar artigos isolados</span></label>
+            <label class="checkLine"><input id="chkNetCited" type="checkbox"><span>Mais citados que citam (cit. &gt; refs)</span></label>
+          </div>
+        </div>
       </section>
     </div>
 
@@ -216,6 +290,7 @@
           <span class="doiLabel">DOI</span>
           <a id="doiLink" href="#" target="_blank" rel="noopener"></a>
         </div>
+        <div id="infoExtraRow" class="infoExtraRow hidden"></div>
 
         <div class="rowButtons">
           <button id="startNet" class="ghostBtn" type="button">
@@ -295,6 +370,6 @@
   </div>
 
   <script src="graph.js?v=6"></script>
-  <script src="app.js?v=7"></script>
+  <script src="app.js?v=9"></script>
 </body>
 </html>

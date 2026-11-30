@@ -655,6 +655,108 @@ select.textField option {
   color: var(--text-primary);
 }
 
+.infoExtraRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 7px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.metaBadge {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+
+.metaBadge.oa {
+  color: #7ee2b8;
+  background: rgba(68, 194, 146, 0.12);
+  border-color: rgba(68, 194, 146, 0.32);
+}
+
+/* --- Painel de Filtros --- */
+#filtersPanel {
+  width: 296px;
+}
+
+.filterSummary {
+  margin-bottom: 8px;
+}
+
+.filtersBody {
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.metaFilterBlock.is-loading {
+  opacity: 0.52;
+  pointer-events: none;
+}
+
+.yearInputs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.yearInputs .textField {
+  height: 26px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.yearSliders {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 7px;
+}
+
+.presetRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.presetBtn {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11px;
+  background: rgba(255, 255, 255, 0.03);
+  border-color: var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.presetBtn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.presetBtn.active {
+  background: rgba(139, 149, 246, 0.16);
+  border-color: rgba(139, 149, 246, 0.42);
+  color: var(--text-primary);
+}
+
+.filterChecks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.filterChecks .checkLine {
+  margin-top: 0;
+}
+
 #levelList {
   margin-top: 8px;
   display: flex;

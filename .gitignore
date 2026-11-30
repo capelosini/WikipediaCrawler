@@ -222,6 +222,8 @@ __marimo__/
 *.json
 neo4j_data
 *.bin
+*.bin.gz
+*.gz.tmp
 
 *.npy
 layout_preview.png

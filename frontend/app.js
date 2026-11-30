@@ -81,10 +81,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   const nodeProg = program(LAYOUT + `
     layout(location=0) in vec2 a_pos; layout(location=1) in vec4 a_color;
     layout(location=2) in float a_deg; layout(location=3) in float a_comm;
-    uniform float u_pscale, u_filter, u_minDeg, u_nodeSize;
+    layout(location=4) in float a_pass;
+    uniform float u_pscale, u_filter, u_minDeg, u_nodeSize, u_hasFilter;
     out vec3 v_color;
     void main() {
-      if ((u_filter >= 0.0 && a_comm != u_filter) || a_deg < u_minDeg) { ${HIDE} gl_PointSize = 0.0; return; }
+      if ((u_hasFilter > 0.5 && a_pass < 0.5) || (u_filter >= 0.0 && a_comm != u_filter) || a_deg < u_minDeg) { ${HIDE} gl_PointSize = 0.0; return; }
       vec4 clip = project(transformPos(a_pos, a_comm));
       if (abs(clip.x) > 1.06 || abs(clip.y) > 1.06) { ${HIDE} gl_PointSize = 0.0; return; }
       gl_Position = clip;
@@ -104,12 +105,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   const edgeProg = program(LAYOUT + `
     layout(location=0) in vec2 a_pos; layout(location=1) in vec4 a_color;
     layout(location=2) in vec2 a_comm; layout(location=3) in vec2 a_meta;
-    uniform float u_filter, u_minDeg, u_alpha, u_zoom;
+    layout(location=4) in float a_pass;
+    uniform float u_filter, u_minDeg, u_alpha, u_zoom, u_hasFilter;
     out vec3 v_color; out float v_alpha;
     void main() {
       float fade = 1.0 / (1.0 + pow(a_meta.y * 2.2, 1.4));
       float a = min(0.36, u_alpha * fade * clamp(pow(u_zoom, 0.25), 1.0, 1.9));
-      if ((u_filter >= 0.0 && a_comm.x != u_filter && a_comm.y != u_filter) || a_meta.x < u_minDeg || a < 0.002) { ${HIDE} return; }
+      if ((u_hasFilter > 0.5 && a_pass < 0.5) || (u_filter >= 0.0 && a_comm.x != u_filter && a_comm.y != u_filter) || a_meta.x < u_minDeg || a < 0.002) { ${HIDE} return; }
       gl_Position = project(transformPos(a_pos, a_comm.x));
       v_color = mix(vec3(0.32, 0.35, 0.42), a_color.rgb, 0.80);
       v_alpha = a;
@@ -232,11 +234,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     dirty = labelsDirty = true;
   };
 
+  const POPOVERS = [
+    ['btnToggleControls', 'controlsPanel'],
+    ['btnToggleComms', 'commPanel'],
+    ['btnToggleFilters', 'filtersPanel'],
+  ];
   const closePopovers = () => {
-    $('controlsPanel').classList.add('hidden');
-    $('commPanel').classList.add('hidden');
-    $('btnToggleControls').classList.remove('active');
-    $('btnToggleComms').classList.remove('active');
+    for (const [b, p] of POPOVERS) {
+      $(p).classList.add('hidden');
+      $(b).classList.remove('active');
+    }
   };
 
   let drag = false, rotDrag = false, moved = false, lx = 0, ly = 0, lastRotAng = 0;
@@ -316,20 +323,72 @@ document.addEventListener('DOMContentLoaded', async () => {
     flyTo(wx, wy, cam.zoom * 2.5);
   };
 
-  // --- Dados (carregamento concorrente + lookup seguro denso/esparso) ---
-  async function fetchBuffer(name) {
+  // --- Dados (carregamento concorrente + progresso + lookup seguro denso/esparso) ---
+  async function fetchBuffer(name, onProgress) {
     for (const path of [name, '../' + name]) {
-      const res = await fetch(path, { cache: 'no-cache' });
-      if (res.ok) return res.arrayBuffer();
+      const res = await fetch(path);
+      if (!res.ok) continue;
+      const rawLen = res.headers.get('X-Raw-Length');
+      const enc = res.headers.get('Content-Encoding');
+      const total = +(rawLen || (!enc && res.headers.get('Content-Length')) || 0);
+      if (!onProgress || !res.body) return res.arrayBuffer();
+      const reader = res.body.getReader();
+      if (total > 0) {
+        let buf = new Uint8Array(total);
+        let off = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (off + value.byteLength > buf.byteLength) {
+            const grown = new Uint8Array(Math.max(buf.byteLength * 2, off + value.byteLength));
+            grown.set(buf.subarray(0, off));
+            buf = grown;
+          }
+          buf.set(value, off);
+          off += value.byteLength;
+          onProgress(off, total);
+        }
+        return off === buf.byteLength ? buf.buffer : buf.slice(0, off).buffer;
+      }
+      const chunks = [];
+      let off = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        off += value.byteLength;
+        onProgress(off, 0);
+      }
+      const out = new Uint8Array(off);
+      let posW = 0;
+      for (const ch of chunks) { out.set(ch, posW); posW += ch.byteLength; }
+      return out.buffer;
     }
   }
 
+  const prog = { nodes: [0, 0], edges: [0, 0], strings: [0, 0] };
+  let lastProgMs = 0;
+  const reportProg = (key, got, tot) => {
+    prog[key][0] = got;
+    if (tot > 0) prog[key][1] = tot;
+    const now = performance.now();
+    if (now - lastProgMs < 80) return;
+    lastProgMs = now;
+    const sumGot = prog.nodes[0] + prog.edges[0] + prog.strings[0];
+    const sumTot = prog.nodes[1] + prog.edges[1] + prog.strings[1];
+    if (sumTot > 0 && prog.nodes[1] > 0 && prog.edges[1] > 0 && prog.strings[1] > 0) {
+      const pct = Math.min(99, Math.round((sumGot / sumTot) * 100));
+      statusEl.innerText = `Carregando binários... ${pct}% (${(sumGot / 1e6).toFixed(0)} / ${(sumTot / 1e6).toFixed(0)} MB)`;
+    } else {
+      statusEl.innerText = `Carregando binários... ${(sumGot / 1e6).toFixed(0)} MB`;
+    }
+  };
+
   statusEl.innerText = 'Carregando binários...';
-  let [nbuf, eb, strBuf, doiBuf] = await Promise.all([
-    fetchBuffer('nodes.bin'),
-    fetchBuffer('edges.bin'),
-    fetchBuffer('strings.bin'),
-    fetchBuffer('dois.bin').catch(() => null),
+  let [nbuf, eb, strBuf] = await Promise.all([
+    fetchBuffer('nodes.bin', (g, t) => reportProg('nodes', g, t)),
+    fetchBuffer('edges.bin', (g, t) => reportProg('edges', g, t)),
+    fetchBuffer('strings.bin', (g, t) => reportProg('strings', g, t)),
   ]);
 
   let dv = new DataView(nbuf);
@@ -393,19 +452,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const decoder = new TextDecoder();
   const titleOf = i => decoder.decode(strings.subarray(titleOff[i], titleOff[i] + titleLen[i]));
 
-  let doiBytes = null, doiOff = null;
-  if (doiBuf && doiBuf.byteLength > 0) {
-    doiBytes = new Uint8Array(doiBuf);
-    doiOff = new Uint32Array(N + 1);
-    let idx = 0, p = 0;
-    doiOff[0] = 0;
-    while (p < doiBytes.length && idx < N) {
-      if (doiBytes[p] === 10) doiOff[++idx] = p + 1;
-      p++;
-    }
-    while (idx < N) doiOff[++idx] = doiBytes.length;
-  }
-  doiBuf = null;
+  let doiBytes = null, doiOff = null, doisLoading = true;
   const doiOf = i => {
     if (!doiBytes) return '';
     const a = doiOff[i];
@@ -414,6 +461,29 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (b > a && doiBytes[b - 1] === 13) b--;
     return b > a ? decoder.decode(doiBytes.subarray(a, b)) : '';
   };
+  fetchBuffer('dois.bin').catch(() => null).then(doiBuf => {
+    if (doiBuf && doiBuf.byteLength > 0) {
+      const bytes = new Uint8Array(doiBuf);
+      const off = new Uint32Array(N + 1);
+      let idx = 0, p = 0;
+      off[0] = 0;
+      while (p < bytes.length && idx < N) {
+        if (bytes[p] === 10) off[++idx] = p + 1;
+        p++;
+      }
+      while (idx < N) off[++idx] = bytes.length;
+      doiOff = off;
+      doiBytes = bytes;
+      if (sel >= 0) {
+        const doi = doiOf(sel);
+        if (doi) {
+          $('doiLink').textContent = doi;
+          $('doiLink').href = 'https://doi.org/' + encodeURI(doi);
+          $('infoDoiRow').classList.remove('hidden');
+        }
+      }
+    }
+  }).finally(() => { doisLoading = false; });
 
   const titleCache = new Map();
   const cachedTitleOf = i => {
@@ -650,6 +720,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG32F, TEX_W, TEX_H, 0, gl.RG, gl.FLOAT, texData);
 
+  const passByNode = new Uint8Array(N).fill(1), passNodeRank = new Uint8Array(N).fill(1);
+  const passEdge = new Uint8Array(M * 2).fill(1), commVisCount = new Uint32Array(C);
+  let metaHeader = null, metaYear = null, metaTopic = null, metaFlags = null, metaLang = null;
+  let metaMinYear = 0, metaMaxYear = 0;
+  let hasFilter = false, fYearFrom = 0, fYearTo = 0, fMinCit = 0, fTopic = 0, fOA = 'all', fLang = 0, fHideIso = false, fNetCited = false;
+
   const nodeVao = vao();
   const byRank = (src, k) => {
     const o = new src.constructor(N * k);
@@ -658,8 +734,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   };
   buf(0, byRank(pos0, 2), 2); buf(1, byRank(colors, 4), 4, gl.UNSIGNED_BYTE, true);
   buf(2, byRank(deg, 1), 1); buf(3, byRank(new Float32Array(comm), 1), 1);
+  const nodePassBuf = buf(4, passNodeRank, 1, gl.UNSIGNED_BYTE, false, gl.DYNAMIC_DRAW);
   const edgeVao = vao();
   buf(0, ev, 2); buf(1, ec, 4, gl.UNSIGNED_BYTE, true); buf(2, em, 2); buf(3, ed, 2);
+  const edgePassBuf = buf(4, passEdge, 1, gl.UNSIGNED_BYTE, false, gl.DYNAMIC_DRAW);
   const gridVao = vao();
   const hlPtVao = vao(), hlPtBuf = buf(0, new Float32Array(2), 2, gl.FLOAT, false, gl.DYNAMIC_DRAW);
   const hlPtScaleBuf = buf(1, new Float32Array(1), 1, gl.FLOAT, false, gl.DYNAMIC_DRAW);
@@ -714,6 +792,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       use(edgeProg, edgeVao);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       u(edgeProg, 'u_filter', filterComm);
+      u(edgeProg, 'u_hasFilter', hasFilter ? 1 : 0);
       u(edgeProg, 'u_minDeg', md);
       u(edgeProg, 'u_alpha', hl ? Math.min(0.012, edgeAlpha * 0.25) : (hovDim ? edgeAlpha * 0.45 : edgeAlpha));
       u(edgeProg, 'u_zoom', cam.zoom);
@@ -728,6 +807,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       u(nodeProg, 'u_pscale', ps);
       u(nodeProg, 'u_filter', filterComm);
+      u(nodeProg, 'u_hasFilter', hasFilter ? 1 : 0);
       u(nodeProg, 'u_minDeg', md);
       u(nodeProg, 'u_nodeSize', nodeSize);
       u(nodeProg, 'u_dim', dim);
@@ -872,6 +952,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (cam.zoom <= zi) break;
         const hub = hubOf[c];
         if (hub < 0 || deg[hub] < md || rankOf[hub] >= dc) continue;
+        if (hasFilter && commVisCount[c] < 10) continue;
         const zf = zi * 1.25;
         const effR = Math.max(commRad[c] * G, 0.012);
         const zfd = Math.max(zf * 2.2, 0.55 / (0.98 * effR));
@@ -915,6 +996,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         for (let r = 0; r < lim && artPlaced < maxArt; r++) {
           const i = byDeg[r];
           if (deg[i] < md) break;
+          if (hasFilter && !passByNode[i]) continue;
           if (labeledHubs.has(i) || (filterComm >= 0 && comm[i] !== filterComm)) continue;
           const wx = liveX(i), wy = liveY(i);
           if (wx < vx0 || wx > vx1 || wy < vy0 || wy > vy1) continue;
@@ -932,6 +1014,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             let taken = 0;
             for (let i = gridHead[row + gx]; i !== -1; i = gridNext[i]) {
               if (deg[i] < md || rankOf[i] >= dc) break;
+              if (hasFilter && !passByNode[i]) continue;
               if (labeledHubs.has(i) || (filterComm >= 0 && comm[i] !== filterComm)) continue;
               const wx = liveX(i), wy = liveY(i);
               if (wx >= vx0 && wx <= vx1 && wy >= vy0 && wy <= vy1) {
@@ -1003,6 +1086,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       for (let gx = gcellX(wx - r); gx <= gcellX(wx + r); gx++)
         for (let i = gridHead[gy * GS + gx]; i !== -1; i = gridNext[i]) {
           if (deg[i] < md || rankOf[i] >= dc) break;
+          if (hasFilter && !passByNode[i]) continue;
           if (filterComm >= 0 && comm[i] !== filterComm) continue;
           const dx = pos[i * 2] - wx, dy = pos[i * 2 + 1] - wy, d = dx * dx + dy * dy;
           if (d < best) { best = d; hit = i; }
@@ -1016,7 +1100,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     let cnt = 0;
     for (let k = g.outOff[h], e = g.outOff[h + 1]; k < e && cnt < MAX_HOV_EDGES; k++) {
       const v = g.outAdj[k];
-      if (v === h || rankOf[v] >= dc || deg[v] < md) continue;
+      if (v === h || rankOf[v] >= dc || deg[v] < md || (hasFilter && !passByNode[v])) continue;
       const o = cnt * 4;
       hovEdgePts[o] = hx; hovEdgePts[o + 1] = hy;
       hovEdgePts[o + 2] = nodeX(v); hovEdgePts[o + 3] = nodeY(v);
@@ -1024,7 +1108,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     for (let k = g.inOff[h], e = g.inOff[h + 1]; k < e && cnt < MAX_HOV_EDGES; k++) {
       const v = g.inAdj[k];
-      if (v === h || rankOf[v] >= dc || deg[v] < md) continue;
+      if (v === h || rankOf[v] >= dc || deg[v] < md || (hasFilter && !passByNode[v])) continue;
       const o = cnt * 4;
       hovEdgePts[o] = nodeX(v); hovEdgePts[o + 1] = nodeY(v);
       hovEdgePts[o + 2] = hx; hovEdgePts[o + 3] = hy;
@@ -1050,10 +1134,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       dirty = labelsDirty = true;
     }
     if (h < 0) return tooltip.classList.add('hidden');
+    const hYear = metaYear && metaYear[h] > 0 ? `${metaYear[h]} · ` : '';
     tooltip.innerHTML = `<div class="ttTitle">${esc(titleOf(h))}</div>` +
       `<div class="ttMeta"><span class="dot" style="background:${rgb(comm[h])}"></span>` +
       `<span>${esc(shortLabel(commTitle(comm[h]), 40))}</span><span>·</span>` +
-      `<span class="monoMeta">${GraphAlgos.inDegree(g, h).toLocaleString()} cit. · ${GraphAlgos.outDegree(g, h).toLocaleString()} refs</span></div>`;
+      `<span class="monoMeta">${hYear}${GraphAlgos.inDegree(g, h).toLocaleString()} cit. · ${GraphAlgos.outDegree(g, h).toLocaleString()} refs</span></div>`;
     tooltip.style.left = '0px';
     tooltip.style.top = '0px';
     tooltip.classList.remove('hidden');
@@ -1244,7 +1329,27 @@ document.addEventListener('DOMContentLoaded', async () => {
     } else {
       $('infoDoiRow').classList.add('hidden');
     }
+    renderInfoExtra(i);
     infoPanel.classList.remove('hidden');
+  }
+
+  function renderInfoExtra(i) {
+    const el = $('infoExtraRow');
+    if (!metaHeader) { el.classList.add('hidden'); return; }
+    const parts = [];
+    if (metaYear[i] > 0) parts.push(`<span class="metaBadge">${metaYear[i]}</span>`);
+    if (metaFlags[i] & 1) parts.push('<span class="metaBadge oa">Open Access</span>');
+    const tId = metaTopic[i];
+    if (tId > 0 && metaHeader.topics[tId]) {
+      const tName = metaHeader.topics[tId];
+      parts.push(`<span title="${esc(tName)}">${esc(shortLabel(tName, 42))}</span>`);
+    }
+    if (parts.length) {
+      el.innerHTML = parts.join('');
+      el.classList.remove('hidden');
+    } else {
+      el.classList.add('hidden');
+    }
   }
 
   const hoodTreeMark = new Uint32Array(N);
@@ -1711,10 +1816,17 @@ document.addEventListener('DOMContentLoaded', async () => {
       const q = input.value.trim().toLowerCase();
       first = null;
       if (q.length < 2) return hide();
-      if (doiBytes && looksLikeDoi(q)) {
+      if (looksLikeDoi(q)) {
         const qNorm = normalizeDoiQuery(q);
         if (qNorm.length < 5) return hide();
-        return render(searchByDoi(qNorm), q, true);
+        if (doisLoading && !doiBytes) {
+          first = null;
+          focusIdx = -1;
+          results.innerHTML = '<div class="searchItem" style="cursor:default">Carregando índice de DOIs...</div>';
+          results.classList.remove('hidden');
+          return;
+        }
+        if (doiBytes) return render(searchByDoi(qNorm), q, true);
       }
       render(rank(pool.filter(p => p.l.includes(q)).slice(0, 200), q), q, false);
     };
@@ -1865,24 +1977,225 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
-  // Popovers de Vista e Grupos
-  const togglePopover = (btn, panel, otherBtn, otherPanel) => {
+  // Popovers de Vista, Grupos e Filtros
+  const togglePopover = (btn, panel) => {
     const opening = panel.classList.contains('hidden');
-    otherPanel.classList.add('hidden');
-    otherBtn.classList.remove('active');
+    closePopovers();
     panel.classList.toggle('hidden', !opening);
     btn.classList.toggle('active', opening);
   };
   $('btnToggleControls').onclick = e => {
     e.stopPropagation();
-    togglePopover($('btnToggleControls'), $('controlsPanel'), $('btnToggleComms'), $('commPanel'));
+    togglePopover($('btnToggleControls'), $('controlsPanel'));
   };
   $('btnToggleComms').onclick = e => {
     e.stopPropagation();
-    togglePopover($('btnToggleComms'), $('commPanel'), $('btnToggleControls'), $('controlsPanel'));
+    togglePopover($('btnToggleComms'), $('commPanel'));
+  };
+  $('btnToggleFilters').onclick = e => {
+    e.stopPropagation();
+    togglePopover($('btnToggleFilters'), $('filtersPanel'));
   };
   document.addEventListener('click', e => {
     if (!$('topLeftHud').contains(e.target)) closePopovers();
+  });
+
+  // --- Filtros do Grafo + carga em segundo plano de meta.bin ---
+  const LANG_NAMES = {
+    en: 'Inglês', pt: 'Português', es: 'Espanhol', de: 'Alemão', fr: 'Francês',
+    zh: 'Chinês', id: 'Indonésio', it: 'Italiano', ja: 'Japonês', ru: 'Russo',
+    ko: 'Coreano', nl: 'Holandês', pl: 'Polonês', tr: 'Turco', ar: 'Árabe',
+    ms: 'Malaio', ca: 'Catalão', uk: 'Ucraniano', cs: 'Tcheco', sv: 'Sueco',
+  };
+  const citFromSlider = v => v <= 20 ? v : Math.round(20 + Math.pow((v - 20) / 80, 2) * 980);
+  let filterRaf = 0;
+
+  function syncYearControls() {
+    if (!metaYear) return;
+    $('filterYearFrom').value = fYearFrom;
+    $('filterYearTo').value = fYearTo;
+    $('sliderYearFrom').value = fYearFrom;
+    $('sliderYearTo').value = fYearTo;
+    $('valYearRange').textContent = (fYearFrom <= metaMinYear && fYearTo >= metaMaxYear)
+      ? `${metaMinYear}–${metaMaxYear}`
+      : `${fYearFrom}–${fYearTo}`;
+    const ranges = {
+      all: [metaMinYear, metaMaxYear],
+      le2000: [metaMinYear, Math.min(2000, metaMaxYear)],
+      '2001-2015': [Math.max(metaMinYear, 2001), Math.min(2015, metaMaxYear)],
+      ge2016: [Math.max(metaMinYear, 2016), metaMaxYear],
+      last5: [Math.max(metaMinYear, metaMaxYear - 4), metaMaxYear],
+    };
+    document.querySelectorAll('#filtersPanel .presetBtn').forEach(btn => {
+      const r = ranges[btn.dataset.range];
+      btn.classList.toggle('active', Boolean(r && r[0] === fYearFrom && r[1] === fYearTo));
+    });
+  }
+
+  function applyFilters() {
+    const dateActive = Boolean(metaYear && (fYearFrom > metaMinYear || fYearTo < metaMaxYear));
+    hasFilter = Boolean(
+      dateActive || fMinCit > 0 || (metaTopic && fTopic > 0) ||
+      (metaFlags && fOA !== 'all') || (metaLang && fLang > 0) || fHideIso || fNetCited
+    );
+    $('btnToggleFilters').classList.toggle('has-filter', hasFilter);
+    if (!hasFilter) {
+      $('filterSummary').textContent = 'Todos os artigos visíveis';
+      dirty = labelsDirty = true;
+      return;
+    }
+
+    commVisCount.fill(0);
+    let matched = 0;
+    for (let r = 0; r < N; r++) {
+      const i = byDeg[r];
+      let ok = 1;
+      if (fHideIso && deg[i] === 0) ok = 0;
+      if (ok && fMinCit > 0 && (g.inOff[i + 1] - g.inOff[i]) < fMinCit) ok = 0;
+      if (ok && fNetCited && (g.inOff[i + 1] - g.inOff[i]) <= (g.outOff[i + 1] - g.outOff[i])) ok = 0;
+      if (ok && dateActive) {
+        const y = metaYear[i];
+        if (y < fYearFrom || y > fYearTo) ok = 0;
+      }
+      if (ok && fTopic > 0 && metaTopic[i] !== fTopic) ok = 0;
+      if (ok && fOA !== 'all') {
+        const oa = metaFlags[i] & 1;
+        if ((fOA === 'oa' && !oa) || (fOA === 'closed' && oa)) ok = 0;
+      }
+      if (ok && fLang > 0 && metaLang[i] !== fLang) ok = 0;
+      passByNode[i] = ok;
+      passNodeRank[r] = ok;
+      if (ok) {
+        commVisCount[comm[i]]++;
+        matched++;
+      }
+    }
+    for (let k = 0; k < M; k++) {
+      const ok = passByNode[es[k]] & passByNode[et[k]];
+      passEdge[k * 2] = ok;
+      passEdge[k * 2 + 1] = ok;
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, nodePassBuf);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, passNodeRank);
+    gl.bindBuffer(gl.ARRAY_BUFFER, edgePassBuf);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, passEdge);
+
+    $('filterSummary').textContent = `${matched.toLocaleString()} / ${N.toLocaleString()} artigos`;
+    if (hov >= 0 && !passByNode[hov]) {
+      hov = -1;
+      hovEdgeCount = 0;
+      tooltip.classList.add('hidden');
+    }
+    dirty = labelsDirty = true;
+  }
+
+  const scheduleFilters = () => {
+    if (filterRaf) return;
+    filterRaf = requestAnimationFrame(() => { filterRaf = 0; applyFilters(); });
+  };
+
+  function resetFilters() {
+    fYearFrom = metaMinYear;
+    fYearTo = metaMaxYear;
+    fMinCit = 0;
+    fTopic = 0;
+    fOA = 'all';
+    fLang = 0;
+    fHideIso = false;
+    fNetCited = false;
+    $('sliderMinCit').value = 0;
+    $('valMinCit').textContent = '0';
+    $('filterTopic').value = '0';
+    $('filterOA').value = 'all';
+    $('filterLang').value = '0';
+    $('chkHideIso').checked = false;
+    $('chkNetCited').checked = false;
+    syncYearControls();
+    applyFilters();
+  }
+
+  $('clearFilters').onclick = resetFilters;
+  $('sliderMinCit').oninput = e => {
+    fMinCit = citFromSlider(+e.target.value);
+    $('valMinCit').textContent = fMinCit.toLocaleString();
+    scheduleFilters();
+  };
+  $('filterTopic').onchange = e => { fTopic = +e.target.value; applyFilters(); };
+  $('filterOA').onchange = e => { fOA = e.target.value; applyFilters(); };
+  $('filterLang').onchange = e => { fLang = +e.target.value; applyFilters(); };
+  $('chkHideIso').onchange = e => { fHideIso = e.target.checked; applyFilters(); };
+  $('chkNetCited').onchange = e => { fNetCited = e.target.checked; applyFilters(); };
+
+  const setYearRange = (from, to, immediate = false) => {
+    if (!metaYear) return;
+    fYearFrom = Math.max(metaMinYear, Math.min(from, metaMaxYear));
+    fYearTo = Math.max(fYearFrom, Math.min(to, metaMaxYear));
+    syncYearControls();
+    immediate ? applyFilters() : scheduleFilters();
+  };
+  $('sliderYearFrom').oninput = e => setYearRange(+e.target.value, Math.max(+e.target.value, fYearTo));
+  $('sliderYearTo').oninput = e => setYearRange(Math.min(fYearFrom, +e.target.value), +e.target.value);
+  $('filterYearFrom').onchange = e => {
+    const v = parseInt(e.target.value, 10);
+    setYearRange(Number.isFinite(v) ? v : metaMinYear, Math.max(Number.isFinite(v) ? v : metaMinYear, fYearTo), true);
+  };
+  $('filterYearTo').onchange = e => {
+    const v = parseInt(e.target.value, 10);
+    setYearRange(Math.min(fYearFrom, Number.isFinite(v) ? v : metaMaxYear), Number.isFinite(v) ? v : metaMaxYear, true);
+  };
+  document.querySelectorAll('#filtersPanel .presetBtn').forEach(btn => {
+    btn.onclick = () => {
+      if (!metaYear) return;
+      const r = btn.dataset.range;
+      if (r === 'all') setYearRange(metaMinYear, metaMaxYear, true);
+      else if (r === 'le2000') setYearRange(metaMinYear, Math.min(2000, metaMaxYear), true);
+      else if (r === '2001-2015') setYearRange(Math.max(metaMinYear, 2001), Math.min(2015, metaMaxYear), true);
+      else if (r === 'ge2016') setYearRange(Math.max(metaMinYear, 2016), metaMaxYear, true);
+      else if (r === 'last5') setYearRange(Math.max(metaMinYear, metaMaxYear - 4), metaMaxYear, true);
+    };
+  });
+
+  fetchBuffer('meta.bin').catch(() => null).then(metaBuf => {
+    if (!metaBuf || metaBuf.byteLength < 4) return;
+    const hdrLen = new DataView(metaBuf).getUint32(0, true);
+    const off = 4 + hdrLen;
+    if (metaBuf.byteLength < off + N * 6) return;
+    const hdr = JSON.parse(decoder.decode(new Uint8Array(metaBuf, 4, hdrLen)));
+    metaYear = new Uint16Array(metaBuf, off, N);
+    metaTopic = new Uint16Array(metaBuf, off + N * 2, N);
+    metaFlags = new Uint8Array(metaBuf, off + N * 4, N);
+    metaLang = new Uint8Array(metaBuf, off + N * 5, N);
+    metaHeader = hdr;
+    metaMinYear = hdr.minYear || 1847;
+    metaMaxYear = hdr.maxYear || new Date().getFullYear();
+    fYearFrom = metaMinYear;
+    fYearTo = metaMaxYear;
+
+    for (const id of ['filterYearFrom', 'filterYearTo', 'sliderYearFrom', 'sliderYearTo']) {
+      $(id).min = metaMinYear;
+      $(id).max = metaMaxYear;
+      $(id).disabled = false;
+    }
+    const tSel = $('filterTopic');
+    for (let k = 1; k < hdr.topics.length; k++) {
+      const opt = document.createElement('option');
+      opt.value = String(k);
+      opt.textContent = `${hdr.topics[k]} (${hdr.topicCounts[k].toLocaleString()})`;
+      tSel.appendChild(opt);
+    }
+    const lSel = $('filterLang');
+    for (let k = 1; k < hdr.langs.length; k++) {
+      if (hdr.langCounts[k] < 50) continue;
+      const code = hdr.langs[k];
+      const opt = document.createElement('option');
+      opt.value = String(k);
+      opt.textContent = `${LANG_NAMES[code] || code.toUpperCase()} (${hdr.langCounts[k].toLocaleString()})`;
+      lSel.appendChild(opt);
+    }
+    for (const el of document.querySelectorAll('#filtersPanel .metaFilterBlock')) el.classList.remove('is-loading');
+    for (const el of document.querySelectorAll('#filtersPanel .presetBtn, #filterTopic, #filterOA, #filterLang')) el.disabled = false;
+    syncYearControls();
+    if (sel >= 0) renderInfoExtra(sel);
   });
 
   $('btnZoomIn').onclick = () => { target = null; zoomAt(canvas.width / 2, canvas.height / 2, 1.45); };
@@ -1950,7 +2263,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (netMode) { netSources.clear(); setNetMode(false); }
     pathPanel.classList.add('hidden');
     $('btnPath').classList.remove('active');
-    target = { zoom: 1, panX: 0, panY: 0, angle: 0 }; clearSelection(); clearPath(); setFilter(-1);
+    target = { zoom: 1, panX: 0, panY: 0, angle: 0 }; clearSelection(); clearPath(); setFilter(-1); resetFilters();
   };
 
   // --- Comunidades ---

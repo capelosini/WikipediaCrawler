@@ -9,12 +9,11 @@ Regrava `x/y`, grau e comunidade em `frontend/nodes.bin` (backup em `nodes.orig.
 e gera `frontend/layout_preview.png`. Requer `python-igraph`, `numpy`, `scipy`, `matplotlib`.
 
 ### Frontend (visualizador do grafo)
-Os `.bin` (gerados por `neo4jData2Bin.py`) podem ficar na raiz ou em `frontend/`.
+Os `.bin` (gerados por `mongoWorks2Bin.py` ou `neo4jData2Bin.py`) ficam em `frontend/`. Para servir localmente e na rede local com pré-compressão `gzip` (~2,4x menor), HTTP/1.1 e cache por `ETag`:
 ```
-cd frontend
-python3 -m http.server 8000
+python serve.py
 ```
-Abra http://localhost:8000/ (não abra via `file://`).
+Na primeira execução, `serve.py` gera os arquivos `.bin.gz` em `frontend/` e exibe os endereços `http://localhost:8000/` e `http://<seu-ip-local>:8000/` (não abra via `file://`).
 
 - Hover: título, grau e comunidade.
 - Clique: seleciona o nó e destaca vizinhos e arestas.
