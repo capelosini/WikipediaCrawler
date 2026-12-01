@@ -7,11 +7,49 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=7">
+  <link rel="stylesheet" href="style.css?v=11">
 </head>
 <body>
   <canvas id="graphCanvas"></canvas>
   <canvas id="labelCanvas"></canvas>
+
+  <!-- Página Inicial: Apresentação Analítica (carrega o grafo em segundo plano) -->
+  <div id="landingView" class="landingView" aria-label="Apresentação analítica do grafo de citações">
+    <header class="presNav">
+      <div class="presBrand">
+        <span class="brandDot"></span>
+        <span>CS Citation Graph</span>
+        <span class="monoMeta">OpenAlex</span>
+      </div>
+      <nav class="presTabs" id="presTabs" aria-label="Slides da apresentação">
+        <button class="presTab active" type="button" data-slide="0"><span>01</span> Panorama</button>
+        <button class="presTab" type="button" data-slide="1"><span>02</span> Evolução</button>
+        <button class="presTab" type="button" data-slide="2"><span>03</span> Impacto</button>
+        <button class="presTab" type="button" data-slide="3"><span>04</span> Cascata</button>
+        <button class="presTab" type="button" data-slide="4"><span>05</span> Marcos</button>
+        <button class="presTab" type="button" data-slide="5"><span>06</span> Tópicos</button>
+        <button class="presTab" type="button" data-slide="6"><span>07</span> Topologia</button>
+      </nav>
+      <div class="presNavRight">
+        <button id="btnThemePres" class="hudBtn iconOnly themeBtn" type="button" title="Alternar tema claro/escuro" aria-label="Alternar tema">
+          <svg class="ico ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>
+          </svg>
+          <svg class="ico ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+          </svg>
+        </button>
+        <button id="btnEnterGraph" class="presEnterBtn" type="button">
+          <span id="preloadBarFill" class="preloadBarFill"></span>
+          <span id="preloadDot" class="preloadDot"></span>
+          <span id="preloadLabel">Carregando grafo 0%</span>
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+        </button>
+      </div>
+    </header>
+    <main id="slidesContainer" class="slidesContainer"></main>
+    <div id="chartTip" class="chartTip hidden"></div>
+  </div>
 
   <div id="uiOverlay">
     <!-- Ilha Superior Esquerda: Busca + Popovers de Vista e Grupos -->
@@ -21,7 +59,7 @@
           <svg class="ico searchIco" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
           </svg>
-          <input id="searchInput" type="text" placeholder="Buscar artigo ou DOI..." autocomplete="off">
+          <input id="searchInput" type="text" placeholder="Buscar título ou DOI..." autocomplete="off">
           <kbd>/</kbd>
           <div id="searchResults" class="dropdownMenu hidden"></div>
         </div>
@@ -70,7 +108,7 @@
           <input id="sliderRot" type="range" min="-180" max="180" value="0" step="1">
         </div>
         <div class="controlRow">
-          <label><span>Limite de artigos</span><b id="valTopN">200.000</b></label>
+          <label><span>Máx. nós</span><b id="valTopN">200.000</b></label>
           <input id="sliderTopN" type="range" min="0" max="1000" value="650" step="1">
         </div>
         <div class="controlRow">
@@ -78,12 +116,12 @@
           <input id="sliderDeg" type="range" min="0" max="100" value="0" step="1">
         </div>
         <div class="controlRow">
-          <label><span>Escala dos nós</span><b id="valSize">1.0x</b></label>
+          <label><span>Tamanho</span><b id="valSize">1.0x</b></label>
           <input id="sliderSize" type="range" min="0.4" max="2.5" value="1.0" step="0.1">
         </div>
         <div class="controlRow">
-          <label><span>Opacidade das citações</span><b id="valEdge">0.060</b></label>
-          <input id="sliderEdge" type="range" min="0.01" max="0.25" value="0.060" step="0.005">
+          <label><span>Arestas</span><b id="valEdge">0.045</b></label>
+          <input id="sliderEdge" type="range" min="0.005" max="0.16" value="0.045" step="0.005">
         </div>
         <div class="panelSection checks">
           <label class="checkLine"><input id="chkEdges" type="checkbox" checked><span>Citações</span></label>
@@ -110,7 +148,7 @@
         <div class="filtersBody">
           <div class="metaFilterBlock is-loading">
             <div class="controlRow">
-              <label><span>Período (ano)</span><b id="valYearRange">Carregando...</b></label>
+              <label><span>Período</span><b id="valYearRange">Carregando...</b></label>
               <div class="yearInputs">
                 <input id="filterYearFrom" class="textField" type="number" placeholder="Início" disabled>
                 <span class="metaSep">–</span>
@@ -125,44 +163,44 @@
                 <button class="presetBtn" type="button" data-range="le2000" disabled>≤ 2000</button>
                 <button class="presetBtn" type="button" data-range="2001-2015" disabled>2001–2015</button>
                 <button class="presetBtn" type="button" data-range="ge2016" disabled>2016+</button>
-                <button class="presetBtn" type="button" data-range="last5" disabled>Últimos 5a</button>
+                <button class="presetBtn" type="button" data-range="last5" disabled>5a</button>
               </div>
             </div>
           </div>
 
           <div class="panelSection">
             <div class="controlRow">
-              <label><span>Citações recebidas mín.</span><b id="valMinCit">0</b></label>
+              <label><span>Citações mín.</span><b id="valMinCit">0</b></label>
               <input id="sliderMinCit" type="range" min="0" max="100" value="0" step="1">
             </div>
           </div>
 
           <div class="panelSection metaFilterBlock is-loading">
             <div class="controlRow">
-              <label for="filterTopic"><span>Tópico (OpenAlex)</span></label>
+              <label for="filterTopic"><span>Tópico</span></label>
               <select id="filterTopic" class="textField" disabled>
-                <option value="0">Todos os tópicos</option>
+                <option value="0">Todos</option>
               </select>
             </div>
             <div class="controlRow">
-              <label for="filterOA"><span>Acesso aberto</span></label>
+              <label for="filterOA"><span>Acesso</span></label>
               <select id="filterOA" class="textField" disabled>
                 <option value="all">Todos</option>
-                <option value="oa">Somente Open Access</option>
-                <option value="closed">Somente acesso fechado</option>
+                <option value="oa">Open Access</option>
+                <option value="closed">Fechado</option>
               </select>
             </div>
             <div class="controlRow">
               <label for="filterLang"><span>Idioma</span></label>
               <select id="filterLang" class="textField" disabled>
-                <option value="0">Todos os idiomas</option>
+                <option value="0">Todos</option>
               </select>
             </div>
           </div>
 
           <div class="panelSection filterChecks">
-            <label class="checkLine"><input id="chkHideIso" type="checkbox"><span>Ocultar artigos isolados</span></label>
-            <label class="checkLine"><input id="chkNetCited" type="checkbox"><span>Mais citados que citam (cit. &gt; refs)</span></label>
+            <label class="checkLine"><input id="chkHideIso" type="checkbox"><span>Sem isolados</span></label>
+            <label class="checkLine"><input id="chkNetCited" type="checkbox"><span>Saldo citado (in &gt; out)</span></label>
           </div>
         </div>
       </section>
@@ -170,6 +208,13 @@
 
     <!-- Ilha Superior Direita: Modos -->
     <div id="topRightHud" class="hudBar">
+      <button id="btnShowLanding" class="hudBtn" type="button" title="Voltar para a apresentação analítica">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M19 12H5"/><path d="m12 19-7-7 7-7"/>
+        </svg>
+        <span id="btnShowLandingLabel">Apresentação</span>
+      </button>
+      <span class="hudDivider"></span>
       <button id="btnNet" class="hudBtn" type="button" title="Modo rede local">
         <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/>
@@ -190,6 +235,14 @@
           <path d="M2 18h1.4c1.3 0 2.5-.6 3.3-1.7l6.1-8.6c.7-1.1 2-1.7 3.3-1.7H22"/>
           <path d="m18 2 4 4-4 4"/><path d="M2 6h1.9c1.5 0 2.9.9 3.6 2.2"/>
           <path d="M22 18h-5.9c-1.3 0-2.6-.7-3.3-1.8l-.5-.8"/><path d="m18 14 4 4-4 4"/>
+        </svg>
+      </button>
+      <button id="btnTheme" class="hudBtn iconOnly themeBtn" type="button" title="Alternar tema claro/escuro" aria-label="Alternar tema">
+        <svg class="ico ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>
+        </svg>
+        <svg class="ico ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
         </svg>
       </button>
     </div>
@@ -245,10 +298,10 @@
           </button>
         </div>
         <label class="fieldLabel" for="pathFrom">Origem</label>
-        <input id="pathFrom" class="textField" type="text" placeholder="Artigo ou DOI de origem..." autocomplete="off">
+        <input id="pathFrom" class="textField" type="text" placeholder="Origem (título ou DOI)..." autocomplete="off">
         <div id="pathFromResults" class="inlineResults hidden"></div>
         <label class="fieldLabel" for="pathTo">Destino</label>
-        <input id="pathTo" class="textField" type="text" placeholder="Artigo ou DOI de destino..." autocomplete="off">
+        <input id="pathTo" class="textField" type="text" placeholder="Destino (título ou DOI)..." autocomplete="off">
         <div id="pathToResults" class="inlineResults hidden"></div>
         <div class="controlRow">
           <label for="pathDir"><span>Sentido</span></label>
@@ -370,6 +423,7 @@
   </div>
 
   <script src="graph.js?v=6"></script>
-  <script src="app.js?v=9"></script>
+  <script src="presentation.js?v=4"></script>
+  <script src="app.js?v=13"></script>
 </body>
 </html>
