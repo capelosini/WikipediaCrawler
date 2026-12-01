@@ -21,7 +21,8 @@ NODE_DT = np.dtype([
 ])
 EDGE_DT = np.dtype([("s", "<u4"), ("t", "<u4")])
 
-BG_HEX = "#0e0f12"
+BG_PAPER = "#F8F7F4"
+BG_BLUEPRINT = "#12151A"
 TOP_PALETTE = [
     (102, 138, 238), (68, 194, 146), (234, 162, 74), (204, 114, 214), (66, 184, 222),
     (228, 98, 118), (148, 200, 84), (146, 122, 236), (234, 194, 72), (64, 198, 194),
@@ -127,9 +128,9 @@ def render_sets(nodes, sbytes, years, flags, pal, comms_by_size, in_deg, deg):
     yr_s = years[sample]
     sz = np.where(deg[sample] >= 500, 1.4, np.where(deg[sample] >= 50, 0.55, 0.22))
 
-    def save_scatter(colors, alphas, filename, extra_fn=None):
-        fig, ax = plt.subplots(figsize=(9.5, 7.6), facecolor=BG_HEX)
-        ax.set_facecolor(BG_HEX)
+    def save_scatter(colors, alphas, filename, bg_hex=BG_BLUEPRINT, extra_fn=None):
+        fig, ax = plt.subplots(figsize=(9.5, 7.6), facecolor=bg_hex)
+        ax.set_facecolor(bg_hex)
         rgba = np.empty((sample.size, 4), dtype=np.float32)
         rgba[:, :3] = colors
         rgba[:, 3] = alphas
@@ -142,33 +143,48 @@ def render_sets(nodes, sbytes, years, flags, pal, comms_by_size, in_deg, deg):
         ax.axis("off")
         plt.subplots_adjust(left=0, right=1, top=1, bottom=0)
         out = os.path.join(SLIDES_DIR, filename)
-        plt.savefig(out, dpi=125, facecolor=BG_HEX)
+        plt.savefig(out, dpi=125, facecolor=bg_hex)
         plt.close(fig)
         print("  rendered:", out)
 
-    # 1. Comunidades Louvain
-    save_scatter(pal[comm_s], np.where(deg[sample] >= 50, 0.72, 0.40), "set_communities.png")
+    pal_paper = np.clip(pal * 0.72, 0.05, 0.88)
+
+    # 1. Comunidades Louvain (Blueprint + Papel)
+    save_scatter(pal[comm_s], np.where(deg[sample] >= 50, 0.72, 0.40), "set_communities.png", BG_BLUEPRINT)
+    save_scatter(pal_paper[comm_s], np.where(deg[sample] >= 50, 0.76, 0.44), "set_communities_paper.png", BG_PAPER)
 
     # 2. Eras temporais
-    era_col = np.full((sample.size, 3), (0.28, 0.30, 0.36), dtype=np.float32)
     era_alp = np.full(sample.size, 0.22, dtype=np.float32)
     m_old = (yr_s > 0) & (yr_s <= 2000)
     m_mid = (yr_s >= 2001) & (yr_s <= 2015)
     m_new = yr_s >= 2016
-    era_col[m_old] = (234 / 255, 162 / 255, 74 / 255)
-    era_col[m_mid] = (102 / 255, 138 / 255, 238 / 255)
-    era_col[m_new] = (204 / 255, 114 / 255, 214 / 255)
-    era_alp[m_old] = 0.60
-    era_alp[m_mid] = 0.46
-    era_alp[m_new] = 0.50
-    save_scatter(era_col, era_alp, "set_eras.png")
+    era_alp[m_old] = 0.62
+    era_alp[m_mid] = 0.48
+    era_alp[m_new] = 0.54
+
+    era_bp = np.full((sample.size, 3), (0.28, 0.32, 0.38), dtype=np.float32)
+    era_bp[m_old] = (245 / 255, 158 / 255, 11 / 255)   # âmbar #F59E0B
+    era_bp[m_mid] = (100 / 255, 116 / 255, 139 / 255)  # ardósia #64748B
+    era_bp[m_new] = (56 / 255, 189 / 255, 248 / 255)   # ciano #38BDF8
+    save_scatter(era_bp, era_alp, "set_eras.png", BG_BLUEPRINT)
+
+    era_pp = np.full((sample.size, 3), (0.72, 0.70, 0.67), dtype=np.float32)
+    era_pp[m_old] = (180 / 255, 83 / 255, 9 / 255)     # ocre #B45309
+    era_pp[m_mid] = (51 / 255, 65 / 255, 85 / 255)     # grafite #334155
+    era_pp[m_new] = (217 / 255, 78 / 255, 52 / 255)    # vermelhão #D94E34
+    save_scatter(era_pp, era_alp, "set_eras_paper.png", BG_PAPER)
 
     # 3. Open Access vs Fechado
-    oa_col = np.empty((sample.size, 3), dtype=np.float32)
-    oa_col[~oa_s] = (0.25, 0.28, 0.35)
-    oa_col[oa_s] = (68 / 255, 194 / 255, 146 / 255)
+    oa_bp = np.empty((sample.size, 3), dtype=np.float32)
+    oa_bp[~oa_s] = (0.26, 0.30, 0.37)
+    oa_bp[oa_s] = (56 / 255, 189 / 255, 248 / 255)     # ciano #38BDF8
     oa_alp = np.where(oa_s, 0.56, 0.28)
-    save_scatter(oa_col, oa_alp, "set_oa.png")
+    save_scatter(oa_bp, oa_alp, "set_oa.png", BG_BLUEPRINT)
+
+    oa_pp = np.empty((sample.size, 3), dtype=np.float32)
+    oa_pp[~oa_s] = (0.72, 0.70, 0.67)
+    oa_pp[oa_s] = (15 / 255, 118 / 255, 110 / 255)     # verde-mineral #0F766E
+    save_scatter(oa_pp, oa_alp, "set_oa_paper.png", BG_PAPER)
 
     # 4. Polos e hubs principais (um por grande comunidade para cobrir toda a topologia)
     top_hubs = []
@@ -177,32 +193,37 @@ def render_sets(nodes, sbytes, years, flags, pal, comms_by_size, in_deg, deg):
         c_idx = np.where(m)[0]
         top_hubs.append(int(c_idx[np.argmax(deg[c_idx])]))
 
-    def draw_hubs(ax):
-        placed = []
-        for idx in top_hubs:
-            hx, hy = float(nodes["x"][idx]), float(nodes["y"][idx])
-            col = pal[int(nodes["comm"][idx])]
-            lbl = short_hub_name(title_of(nodes, sbytes, int(idx)))
-            placed_pos = None
-            for dx, dy in [(0.0, -0.065), (0.0, 0.075), (0.14, -0.05), (-0.14, -0.05), (0.16, 0.06), (-0.16, 0.06)]:
-                px, py = hx + dx, hy + dy
-                if abs(px) > 0.90 or abs(py) > 0.94:
+    def draw_hubs(is_paper):
+        def _inner(ax):
+            placed = []
+            fg = "#18181B" if is_paper else "#F1F5F9"
+            bg = BG_PAPER if is_paper else BG_BLUEPRINT
+            accent_c = (217 / 255, 78 / 255, 52 / 255) if is_paper else (245 / 255, 158 / 255, 11 / 255)
+            for idx in top_hubs:
+                hx, hy = float(nodes["x"][idx]), float(nodes["y"][idx])
+                lbl = short_hub_name(title_of(nodes, sbytes, int(idx)))
+                placed_pos = None
+                for dx, dy in [(0.0, -0.065), (0.0, 0.075), (0.14, -0.05), (-0.14, -0.05), (0.16, 0.06), (-0.16, 0.06)]:
+                    px, py = hx + dx, hy + dy
+                    if abs(px) > 0.90 or abs(py) > 0.94:
+                        continue
+                    if all(abs(px - ox) > 0.25 or abs(py - oy) > 0.11 for ox, oy in placed):
+                        placed_pos = (px, py)
+                        break
+                if not placed_pos:
                     continue
-                if all(abs(px - ox) > 0.25 or abs(py - oy) > 0.11 for ox, oy in placed):
-                    placed_pos = (px, py)
-                    break
-            if not placed_pos:
-                continue
-            placed.append(placed_pos)
-            ax.scatter([hx], [hy], s=85, facecolors="none", edgecolors=[col], linewidths=1.5, zorder=5)
-            ax.scatter([hx], [hy], s=14, color="#eceef2", zorder=6)
-            ax.text(
-                placed_pos[0], placed_pos[1], lbl,
-                color="#eceef2", fontsize=8.5, fontweight="bold", ha="center", va="center", zorder=7,
-                bbox=dict(boxstyle="round,pad=0.22", facecolor="#0e0f12", edgecolor=col, alpha=0.88, linewidth=0.8),
-            )
+                placed.append(placed_pos)
+                ax.scatter([hx], [hy], s=85, facecolors="none", edgecolors=[accent_c], linewidths=1.4, zorder=5)
+                ax.scatter([hx], [hy], s=14, color=fg, zorder=6)
+                ax.text(
+                    placed_pos[0], placed_pos[1], lbl,
+                    color=fg, fontsize=8.5, fontweight="bold", ha="center", va="center", zorder=7,
+                    bbox=dict(boxstyle="square,pad=0.22", facecolor=bg, edgecolor=accent_c, alpha=0.95, linewidth=0.8),
+                )
+        return _inner
 
-    save_scatter(pal[comm_s], np.where(deg[sample] >= 50, 0.34, 0.16), "set_hubs.png", extra_fn=draw_hubs)
+    save_scatter(pal[comm_s], np.where(deg[sample] >= 50, 0.34, 0.16), "set_hubs.png", BG_BLUEPRINT, extra_fn=draw_hubs(False))
+    save_scatter(pal_paper[comm_s], np.where(deg[sample] >= 50, 0.34, 0.16), "set_hubs_paper.png", BG_PAPER, extra_fn=draw_hubs(True))
 
 
 def main():

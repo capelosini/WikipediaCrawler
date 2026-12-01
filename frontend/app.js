@@ -26,32 +26,32 @@ document.addEventListener('DOMContentLoaded', async () => {
   const notifyProg = (pct, msg) => { if (bridge && bridge.onGraphProgress) bridge.onGraphProgress(pct, msg); };
 
   const THEMES = {
-    dark: {
-      isLight: false,
-      bg: [0.051, 0.055, 0.067],
-      dot: [0.145, 0.153, 0.180],
-      dimBg: [0.11, 0.12, 0.14],
-      edgeNeutral: [0.30, 0.33, 0.40],
-      hovEdge: [0.85, 0.88, 0.94, 0.42],
-      ring: [0.92, 0.94, 0.97],
-      labelStroke: 'rgba(13, 14, 17, 0.90)',
-      labelPrimary: '#eceef2',
-      labelSecondary: '#cfd4de',
-    },
-    light: {
+    paper: {
       isLight: true,
-      bg: [0.965, 0.965, 0.953],
-      dot: [0.78, 0.78, 0.76],
-      dimBg: [0.89, 0.89, 0.87],
-      edgeNeutral: [0.48, 0.50, 0.54],
-      hovEdge: [0.14, 0.16, 0.21, 0.42],
-      ring: [0.10, 0.11, 0.14],
-      labelStroke: 'rgba(246, 246, 243, 0.92)',
-      labelPrimary: '#15171c',
-      labelSecondary: '#2d313b',
+      bg: [0.973, 0.969, 0.957],
+      dot: [0.855, 0.840, 0.815],
+      dimBg: [0.915, 0.905, 0.888],
+      edgeNeutral: [0.48, 0.47, 0.45],
+      hovEdge: [0.851, 0.306, 0.204, 0.58],
+      ring: [0.851, 0.306, 0.204],
+      labelStroke: 'rgba(248, 247, 244, 0.94)',
+      labelPrimary: '#18181b',
+      labelSecondary: '#3f3f46',
+    },
+    blueprint: {
+      isLight: false,
+      bg: [0.071, 0.082, 0.102],
+      dot: [0.165, 0.188, 0.228],
+      dimBg: [0.115, 0.130, 0.160],
+      edgeNeutral: [0.40, 0.45, 0.53],
+      hovEdge: [0.961, 0.620, 0.043, 0.55],
+      ring: [0.961, 0.620, 0.043],
+      labelStroke: 'rgba(18, 21, 26, 0.92)',
+      labelPrimary: '#f1f5f9',
+      labelSecondary: '#cbd5e1',
     },
   };
-  const getTheme = () => document.documentElement.dataset.theme === 'light' ? THEMES.light : THEMES.dark;
+  const getTheme = () => document.documentElement.dataset.theme === 'blueprint' ? THEMES.blueprint : THEMES.paper;
   window.addEventListener('themechange', () => { dirty = labelsDirty = true; });
 
   // --- Shaders ---
@@ -612,7 +612,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
   const rgb = c => `rgb(${palette[c * 4]},${palette[c * 4 + 1]},${palette[c * 4 + 2]})`;
   const commLabelColor = (c, isLight) => isLight
-    ? `rgb(${(palette[c * 4] * 0.72) | 0},${(palette[c * 4 + 1] * 0.72) | 0},${(palette[c * 4 + 2] * 0.72) | 0})`
+    ? `rgb(${(palette[c * 4] * 0.66) | 0},${(palette[c * 4 + 1] * 0.66) | 0},${(palette[c * 4 + 2] * 0.66) | 0})`
     : rgb(c);
   const colors = new Uint8Array(N * 4);
   for (let i = 0; i < N; i++) {
@@ -823,7 +823,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const T = getTheme();
     const md = minDeg, dc = drawCount();
     const hovDim = !hl && hov >= 0 && hovEdgeCount > 0;
-    const dim = hl ? 1 : (hovDim ? 0.68 : 0);
+    const dim = hl ? 1 : (hovDim ? 0.72 : 0);
     const ps = Math.min(3.5, Math.sqrt(cam.zoom)) * dpr;
     const hlPs = Math.min(2.6, Math.pow(cam.zoom, 0.38)) * dpr;
     gl.viewport(0, 0, canvas.width, canvas.height);
@@ -843,7 +843,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       u(edgeProg, 'u_filter', filterComm);
       u(edgeProg, 'u_hasFilter', hasFilter ? 1 : 0);
       u(edgeProg, 'u_minDeg', md);
-      u(edgeProg, 'u_alpha', hl ? Math.min(0.010, edgeAlpha * 0.25) : (hovDim ? edgeAlpha * 0.15 : edgeAlpha));
+      u(edgeProg, 'u_alpha', hl ? Math.min(0.010, edgeAlpha * 0.25) : (hovDim ? edgeAlpha * 0.14 : edgeAlpha));
       u(edgeProg, 'u_zoom', cam.zoom);
       u(edgeProg, 'u_spread', spread);
       u(edgeProg, 'u_gravScale', 1 - grav);
@@ -951,7 +951,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       const x = (wx * cosA - wy * sinA) * s + tx;
       const y = (wx * sinA + wy * cosA) * s + ty - pyOff;
       if (x < 0 || y < 0 || x > W || y > H) return;
-      const font = `${bold ? '600 ' : ''}${size * dpr}px 'Inter', -apple-system, BlinkMacSystemFont, sans-serif`;
+      const font = `${bold ? '600 ' : ''}${size * dpr}px 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif`;
       if (font !== curFont) { ctx.font = font; curFont = font; }
       const cKey = `${bold ? 1 : 0}:${size}:${t}`;
       let bw = textWidthCache.get(cKey);
@@ -1237,7 +1237,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   // hl = { layers: [{ color: [r,g,b,a], lineAlpha, ptAlpha, size, thick, pairs: [a,b,...], pts: [i,...] }],
   //        centers: [i], centerTitles: [], labels: [[i, titulo]], fit: [i], status }
   const LEVEL_COLORS = [[0.95, 0.72, 0.28], [0.28, 0.80, 0.56], [0.38, 0.64, 0.98], [0.66, 0.50, 0.94], [0.92, 0.44, 0.66]];
-  const PATH_COLOR = [0.36, 0.55, 0.94, 0.96];
+  const PATH_COLOR = [0.851, 0.306, 0.204, 0.95];
   const cssColor = c => `rgb(${c.slice(0, 3).map(v => Math.round(v * 255))})`;
 
   function updateSelBuf() {
